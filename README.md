@@ -5,7 +5,7 @@
 # Mithril Viewer
 
 **A fast, minimal image viewer for Linux.**
-Works smoothly on both **tiling WMs** (Hyprland, Sway, Niri, i3) and **desktop environments** (GNOME, KDE Plasma, XFCE) over Wayland and X11.
+Works on Wayland and X11 — both tiling WMs (Hyprland, Sway, Niri, i3) and desktop environments (GNOME, KDE Plasma, XFCE).
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Rust](https://img.shields.io/badge/Rust-orange.svg)
@@ -20,23 +20,23 @@ English · [Русский](README.ru.md)
 
 ## Screenshots
 
-|                   Dark theme (start screen)                   |                      Light theme (viewer)                      |                       Neutral theme (GIF + info panel)                       |
-| :-----------------------------------------------------------: | :------------------------------------------------------------: | :--------------------------------------------------------------------------: |
-| ![Dark theme start screen](assets/screenshots/start-dark.png) | ![Light theme image view](assets/screenshots/viewer-light.png) | ![Neutral theme GIF and info panel](assets/screenshots/gif-info-neutral.png) |
+|                   Dark theme (start screen)                   |                      Light theme (viewer)                      |                       Neutral theme (photo + info panel)                       |
+| :-----------------------------------------------------------: | :------------------------------------------------------------: | :----------------------------------------------------------------------------: |
+| ![Dark theme start screen](assets/screenshots/start-dark.png) | ![Light theme image view](assets/screenshots/viewer-light.png) | ![Neutral theme photo and info panel](assets/screenshots/gif-info-neutral.png) |
 
-## What it does
+## Features
 
-- **Formats:** PNG, APNG, JPEG, GIF, WebP (animated too), BMP, SVG, AVIF, ICO, TIFF, QOI
-- **Smooth & fast:** GPU-accelerated rendering, cursor-centered zoom, drag to pan, `F11` fullscreen, and background preloading for neighbor images
-- **Quick edits:** rotate, flip horizontally/vertically, visual crop — originals are never overwritten (saves as a copy and warns before closing)
-- **Themes & UI:** dark, neutral, and light themes, adjustable window opacity, and 6 languages (English, Русский, Українська, Deutsch, Français, Español)
-- **Desktop integration:** drag & drop, clipboard copy, printing (XDG Print Portal / CUPS), move to trash or delete, and **Set as wallpaper** (XDG Wallpaper Portal, Hyprland, Sway, swww/awww, feh, KDE Plasma, GNOME)
+- **Formats:** PNG, APNG, JPEG, GIF, WebP (animated), BMP, SVG, AVIF, ICO, TIFF, QOI
+- **Performance:** GPU-accelerated rendering, cursor-centered zoom, drag to pan, neighbor preloading
+- **Quick edits:** rotate, flip, visual crop — always saved as a copy, originals stay untouched
+- **Appearance:** dark, neutral, and light themes, adjustable opacity, 6 languages (EN, RU, UK, DE, FR, ES)
+- **System integration:** drag & drop, clipboard, printing (Portal / CUPS), trash/delete, set as wallpaper (Portal, Hyprland, Sway, swww/awww, feh, KDE Plasma, GNOME)
 
 ## Installation
 
-### AppImage / Portable binary (any Linux distro)
+### AppImage / Portable binary
 
-Download the latest `.AppImage` or `.tar.gz` (`x86_64` / `aarch64`) from [GitHub Releases](https://github.com/pzwt4cc/mithril-viewer/releases):
+Download `.AppImage` or `.tar.gz` (`x86_64` / `aarch64`) from [GitHub Releases](https://github.com/pzwt4cc/mithril-viewer/releases):
 
 ```sh
 chmod +x Mithril-Viewer-*.AppImage
@@ -45,19 +45,11 @@ chmod +x Mithril-Viewer-*.AppImage
 
 ### Flatpak
 
-Flatpak manifest and build instructions are in [`packaging/flatpak/README.md`](packaging/flatpak/README.md).
-
-### Arch Linux (AUR)
-
-```sh
-yay -S mithril-viewer-git
-```
-
-Packaging files: [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD).
+Manifest and build instructions: [`packaging/flatpak/README.md`](packaging/flatpak/README.md).
 
 ### Void Linux (`xbps-src`)
 
-Package template and step-by-step instructions (`glibc` and `musl`) are in [`packaging/void/README.md`](packaging/void/README.md) ([`packaging/void/template`](packaging/void/template)).
+Template and instructions (`glibc` / `musl`): [`packaging/void/README.md`](packaging/void/README.md).
 
 ### Build from source
 
@@ -69,7 +61,8 @@ cd mithril-viewer
 cargo build --release
 ```
 
-To install system-wide with app menu and "Open with" support:
+<details>
+<summary>Optional: install system-wide (app menu & "Open with")</summary>
 
 ```sh
 sudo install -Dm755 target/release/mithril-viewer /usr/local/bin/mithril-viewer
@@ -79,31 +72,33 @@ sudo cp -r data/icons/hicolor /usr/local/share/icons/
 sudo gtk-update-icon-cache -f /usr/local/share/icons/hicolor 2>/dev/null || true
 ```
 
+</details>
+
 ## Shortcuts
 
-| Key                              | Action                               |
-| -------------------------------- | ------------------------------------ |
-| `←` / `→`, `PageUp` / `PageDown`, two-finger horizontal swipe         | Previous / next image |
-| Pinch / spread fingers, mouse wheel, `Ctrl`+scroll, `+` / `-`        | Zoom at cursor / center |
-| Double-click / double-tap                                            | Toggle zoom (fit / 1:1+) |
-| Drag, two-finger scroll (when zoomed)                                | Pan image                |
-| `R` / `Shift+R`, two-finger circular gesture                          | Rotate clockwise / counter-clockwise |
-| `0`                                                                  | Reset zoom               |
-| `F11`                                                                | Toggle fullscreen        |
-| `Ctrl+R` / `Ctrl+Shift+R`        | Flip horizontally / vertically       |
-| `C`                              | Crop (`Enter` apply, `Esc` cancel)   |
-| `Ctrl+C`                         | Copy image to clipboard              |
-| `Ctrl+P`                         | Print                                |
-| `Delete`                         | Delete image                         |
-| `I`                              | Toggle info panel                    |
-| `Alt`                            | Show / hide top bar (filename & buttons) |
-| `Esc`                            | Close menu / cancel crop / quit      |
+| Key / Gesture                                    | Action                               |
+| ------------------------------------------------ | ------------------------------------ |
+| `←` / `→`, `PageUp` / `PageDown`, 2-finger swipe | Previous / next image                |
+| Mouse wheel, `Ctrl`+scroll, `+` / `-`, pinch     | Zoom                                 |
+| Double-click / double-tap                        | Toggle fit / 1:1+ zoom               |
+| Drag, 2-finger scroll (when zoomed)              | Pan                                  |
+| `0`                                              | Reset zoom                           |
+| `R` / `Shift+R`, 2-finger rotate                 | Rotate clockwise / counter-clockwise |
+| `Ctrl+R` / `Ctrl+Shift+R`                        | Flip horizontally / vertically       |
+| `C`                                              | Crop (`Enter` apply, `Esc` cancel)   |
+| `F11`                                            | Fullscreen                           |
+| `I`                                              | Toggle info panel                    |
+| `Alt`                                            | Show / hide top bar                  |
+| `Ctrl+C`                                         | Copy to clipboard                    |
+| `Ctrl+P`                                         | Print                                |
+| `Delete`                                         | Delete image                         |
+| `Esc`                                            | Close menu / cancel crop / quit      |
 
-Right-click anywhere on the image for the context menu, or click `⋯` in the top-right corner for settings.
+Right-click for the context menu, or click `⋯` in the top-right corner for settings.
 
 ## License
 
 MIT License — see [`LICENSE`](LICENSE).
-Bundled [Inter](https://rsms.me/inter/) font is licensed under SIL OFL 1.1 — see [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt).
+Bundled [Inter](https://rsms.me/inter/) font: SIL OFL 1.1 — see [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt).
 
-Maintained by [pzwt4cc](https://github.com/pzwt4cc). Built with the help of AI (Claude by Anthropic).
+Developed and maintained by [pzwt4cc](https://github.com/pzwt4cc) with AI-assisted tooling.
