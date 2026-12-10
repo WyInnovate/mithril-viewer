@@ -43,10 +43,6 @@ chmod +x Mithril-Viewer-*.AppImage
 ./Mithril-Viewer-*.AppImage
 ```
 
-### Flatpak
-
-Манифест и инструкция: [`packaging/flatpak/README.md`](packaging/flatpak/README.md).
-
 ### Void Linux (`xbps-src`)
 
 Шаблон и инструкция (`glibc` / `musl`): [`packaging/void/README.md`](packaging/void/README.md).
