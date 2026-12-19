@@ -309,6 +309,13 @@ struct App {
     click_tracker: ClickTracker,
     gesture_rotation: f32,
     wayland_gestures: Option<WaylandGestures>,
+    startup_load: Option<std::thread::JoinHandle<StartupLoad>>,
+}
+
+struct StartupLoad {
+    path: PathBuf,
+    loaded: Result<(loader::Loaded, Info), String>,
+    siblings: (Vec<PathBuf>, usize),
 }
 
 impl App {
@@ -363,6 +370,7 @@ impl App {
             click_tracker: ClickTracker::new(),
             gesture_rotation: 0.0,
             wayland_gestures: None,
+            startup_load: None,
             clipboard: None,
             exit_requested: false,
             picking: false,
@@ -2176,8 +2184,38 @@ impl ApplicationHandler<UserEvent> for App {
                 gpu.set_overlay(gpu::BG, &theme::bg_texture(), 1, 1);
                 gpu.set_overlay(gpu::BLACK, &[0xff00_0000], 1, 1);
                 gpu.set_overlay(gpu::WHITE, &[0xffff_ffff], 1, 1);
+                if let Some(handle) = self.startup_load.take()
+                    && let Ok(res) = handle.join()
+                {
+                    match res.loaded {
+                        Ok((l, info)) => {
+                            let dims = l.image.dimensions();
+                            self.src = Some(Source {
+                                dims,
+                                format: l.format,
+                                has_alpha: l.has_alpha,
+                            });
+                            self.info = Some(info);
+                            self.image = Some(l.image);
+                            self.anim = l.anim;
+                            self.path = Some(res.path);
+                            self.siblings = res.siblings.0;
+                            self.index = res.siblings.1;
+                            self.prefetch_neighbors();
+                        }
+                        Err(e) => {
+                            eprintln!("mithril: {}: {e}", res.path.display());
+                            self.path = None;
+                            window.set_title("Mithril");
+                        }
+                    }
+                }
                 if let Some(img) = &self.image {
-                    gpu.set_image(img);
+                    if self.anim.is_some() {
+                        gpu.set_anim_frame(img);
+                    } else {
+                        gpu.set_image(img);
+                    }
                 }
                 self.wayland_gestures = wayland_gestures::start(
                     &window,
@@ -2877,6 +2915,33 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 fn main() {
+    let config = config::load();
+    theme::init(config.theme);
+    i18n::init(config.language.as_deref());
+
+    // Decode the initial image and scan its folder while fonts, event loop, and EGL initialize.
+    let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
+    let startup_load = initial_path.clone().map(|path| {
+        std::thread::spawn(move || {
+            let loaded = loader::load(&path)
+                .map(|l| {
+                    let info = Info::gather(&path, l.image.dimensions(), l.format, l.has_alpha);
+                    (l, info)
+                })
+                .map_err(|e| e.to_string());
+            let siblings = if loaded.is_ok() {
+                loader::siblings(&path)
+            } else {
+                (Vec::new(), 0)
+            };
+            StartupLoad {
+                path,
+                loaded,
+                siblings,
+            }
+        })
+    });
+
     let font = Fonts::new(
         Font::from_bytes(
             &include_bytes!("../assets/fonts/InterVariable.ttf")[..],
@@ -2885,31 +2950,10 @@ fn main() {
         .expect("failed to load font"),
     );
 
-    let config = config::load();
-    theme::init(config.theme);
-    i18n::init(config.language.as_deref());
-
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
     let mut app = App::new(font, config, event_loop.create_proxy());
-
-    if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
-        match loader::load(&path) {
-            Ok(l) => {
-                let dims = l.image.dimensions();
-                app.src = Some(Source {
-                    dims,
-                    format: l.format,
-                    has_alpha: l.has_alpha,
-                });
-                app.info = Some(Info::gather(&path, dims, l.format, l.has_alpha));
-                app.image = Some(l.image);
-                app.anim = l.anim;
-                app.path = Some(path);
-                app.rescan();
-            }
-            Err(e) => eprintln!("mithril: {}: {e}", path.display()),
-        }
-    }
+    app.path = initial_path;
+    app.startup_load = startup_load;
 
     event_loop.run_app(&mut app).unwrap();
 }
