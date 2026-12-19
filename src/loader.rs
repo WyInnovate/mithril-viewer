@@ -2,7 +2,7 @@ use std::{
     error::Error,
     fmt::Write,
     fs::File,
-    io::{BufReader, Read},
+    io::{BufReader, Read, Seek},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
     time::Duration,
@@ -197,33 +197,41 @@ pub fn load(path: &Path) -> Result<Loaded, Box<dyn Error>> {
         return load_svg(path);
     }
 
-    let reader = match ImageReader::open(path)?.with_guessed_format() {
+    let reader = match ImageReader::new(BufReader::new(File::open(path)?)).with_guessed_format() {
         Ok(r) => r,
         Err(_) => return load_svg(path),
     };
     let format = reader.format();
+    let mut buf = reader.into_inner();
 
     match format {
         Some(ImageFormat::Gif) => {
-            let decoder = GifDecoder::new(BufReader::new(File::open(path)?))?;
+            buf.rewind()?;
+            let decoder = GifDecoder::new(&mut buf)?;
             if let Some(loaded) = load_animated(decoder, ImageFormat::Gif)? {
                 return Ok(loaded);
             }
         }
         Some(ImageFormat::Png) => {
-            let decoder = PngDecoder::new(BufReader::new(File::open(path)?))?;
-            if decoder.is_apng().unwrap_or(false)
-                && let Some(loaded) = load_animated(decoder.apng()?, ImageFormat::Png)?
-            {
-                return Ok(loaded);
+            buf.rewind()?;
+            let decoder = PngDecoder::new(&mut buf)?;
+            if decoder.is_apng().unwrap_or(false) {
+                if let Some(loaded) = load_animated(decoder.apng()?, ImageFormat::Png)? {
+                    return Ok(loaded);
+                }
+            } else {
+                return decode_static(decoder, Some(ImageFormat::Png));
             }
         }
         Some(ImageFormat::WebP) => {
-            let decoder = WebPDecoder::new(BufReader::new(File::open(path)?))?;
-            if decoder.has_animation()
-                && let Some(loaded) = load_animated(decoder, ImageFormat::WebP)?
-            {
-                return Ok(loaded);
+            buf.rewind()?;
+            let decoder = WebPDecoder::new(&mut buf)?;
+            if decoder.has_animation() {
+                if let Some(loaded) = load_animated(decoder, ImageFormat::WebP)? {
+                    return Ok(loaded);
+                }
+            } else {
+                return decode_static(decoder, Some(ImageFormat::WebP));
             }
         }
         _ => {}
@@ -234,7 +242,18 @@ pub fn load(path: &Path) -> Result<Loaded, Box<dyn Error>> {
             return Ok(loaded);
         }
 
-    let mut decoder = reader.into_decoder()?;
+    buf.rewind()?;
+    let mut reader = ImageReader::new(buf);
+    if let Some(fmt) = format {
+        reader.set_format(fmt);
+    }
+    decode_static(reader.into_decoder()?, format)
+}
+
+fn decode_static(
+    mut decoder: impl ImageDecoder,
+    format: Option<ImageFormat>,
+) -> Result<Loaded, Box<dyn Error>> {
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
@@ -457,5 +476,29 @@ mod tests {
         assert!(loaded.anim.is_some());
         assert_eq!(loaded.format, Some(ImageFormat::Png));
         assert!(is_supported(Path::new("sticker.apng")));
+    }
+
+    #[test]
+    fn test_load_static_single_open_formats() {
+        let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([10, 20, 30, 255]),
+        ));
+        for (ext, fmt) in [
+            ("png", ImageFormat::Png),
+            ("webp", ImageFormat::WebP),
+            ("gif", ImageFormat::Gif),
+        ] {
+            let path = std::env::temp_dir().join(format!("mithril_test_static.{ext}"));
+            let mut file = File::create(&path).unwrap();
+            img.write_to(&mut file, fmt).unwrap();
+            drop(file);
+            let loaded = load(&path).expect("failed to load static image");
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(loaded.image.dimensions(), (2, 2));
+            assert_eq!(loaded.format, Some(fmt));
+            assert!(loaded.anim.is_none());
+        }
     }
 }

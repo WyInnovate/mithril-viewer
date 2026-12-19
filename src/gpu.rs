@@ -58,12 +58,16 @@ uniform float u_alpha;
 uniform vec2 u_res;
 uniform float u_corner;
 uniform float u_checker;
+uniform float u_bgra;
 uniform vec3 u_chk0;
 uniform vec3 u_chk1;
 in vec2 v_uv;
 out vec4 o_color;
 void main() {
     vec4 c = texture(u_tex, v_uv);
+    if (u_bgra > 0.5) {
+        c = c.bgra;
+    }
     if (u_checker > 0.5) {
         uvec2 grid = uvec2(gl_FragCoord.xy) / 12u;
         float check = float((grid.x + grid.y) & 1u);
@@ -86,6 +90,7 @@ struct Tex {
     id: glow::Texture,
     w: i32,
     h: i32,
+    mip: bool,
 }
 
 pub struct Gpu {
@@ -102,11 +107,13 @@ pub struct Gpu {
     u_checker: Option<glow::UniformLocation>,
     u_chk0: Option<glow::UniformLocation>,
     u_chk1: Option<glow::UniformLocation>,
+    u_bgra: Option<glow::UniformLocation>,
     max_tex: u32,
     win: (u32, u32),
     transparent: bool,
     image: Option<Tex>,
     overlays: [Option<Tex>; OVERLAYS],
+    #[cfg(not(target_endian = "little"))]
     scratch_rgba: Vec<u8>,
 }
 
@@ -219,6 +226,7 @@ impl Gpu {
             u_checker,
             u_chk0,
             u_chk1,
+            u_bgra,
             max_tex,
         ) = unsafe {
             let program = build_program(&gl)?;
@@ -231,10 +239,11 @@ impl Gpu {
             let u_checker = gl.get_uniform_location(program, "u_checker");
             let u_chk0 = gl.get_uniform_location(program, "u_chk0");
             let u_chk1 = gl.get_uniform_location(program, "u_chk1");
+            let u_bgra = gl.get_uniform_location(program, "u_bgra");
             let max_tex = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(1024) as u32;
             (
                 program, vao, u_rect, u_res, u_alpha, u_angle, u_corner, u_checker, u_chk0, u_chk1,
-                max_tex,
+                u_bgra, max_tex,
             )
         };
 
@@ -252,11 +261,13 @@ impl Gpu {
             u_checker,
             u_chk0,
             u_chk1,
+            u_bgra,
             max_tex,
             win: (1, 1),
             transparent,
             image: None,
             overlays: Default::default(),
+            #[cfg(not(target_endian = "little"))]
             scratch_rgba: Vec::new(),
         };
         Ok((Rc::new(window), gpu))
@@ -273,6 +284,14 @@ impl Gpu {
     }
 
     pub fn set_image(&mut self, img: &RgbaImage) {
+        self.upload_image(img, true);
+    }
+
+    pub fn set_anim_frame(&mut self, img: &RgbaImage) {
+        self.upload_image(img, false);
+    }
+
+    fn upload_image(&mut self, img: &RgbaImage, mip: bool) {
         let (w, h) = img.dimensions();
         let tmp;
         let img = if w.max(h) > self.max_tex {
@@ -294,31 +313,40 @@ impl Gpu {
                 img.width() as i32,
                 img.height() as i32,
                 img.as_raw(),
-                true,
+                mip,
             );
         }
     }
 
     pub fn set_overlay(&mut self, slot: usize, px: &[u32], w: u32, h: u32) {
-        self.scratch_rgba.clear();
-        self.scratch_rgba.reserve(px.len() * 4);
-        for &p in px {
-            self.scratch_rgba.extend_from_slice(&[
-                (p >> 16) as u8,
-                (p >> 8) as u8,
-                p as u8,
-                (p >> 24) as u8,
-            ]);
-        }
+        #[cfg(target_endian = "little")]
         unsafe {
-            upload(
-                &self.gl,
-                &mut self.overlays[slot],
-                w as i32,
-                h as i32,
-                &self.scratch_rgba,
-                false,
-            )
+            // On little-endian, 0xAARRGGBB lays out as [BB, GG, RR, AA]; shader swaps .bgra when u_bgra > 0.5.
+            let bytes = std::slice::from_raw_parts(px.as_ptr().cast::<u8>(), px.len() * 4);
+            upload(&self.gl, &mut self.overlays[slot], w as i32, h as i32, bytes, false);
+        }
+        #[cfg(not(target_endian = "little"))]
+        {
+            self.scratch_rgba.clear();
+            self.scratch_rgba.reserve(px.len() * 4);
+            for &p in px {
+                self.scratch_rgba.extend_from_slice(&[
+                    (p >> 16) as u8,
+                    (p >> 8) as u8,
+                    p as u8,
+                    (p >> 24) as u8,
+                ]);
+            }
+            unsafe {
+                upload(
+                    &self.gl,
+                    &mut self.overlays[slot],
+                    w as i32,
+                    h as i32,
+                    &self.scratch_rgba,
+                    false,
+                )
+            }
         }
     }
 
@@ -389,6 +417,7 @@ impl Gpu {
                 .uniform_4_f32(self.u_rect.as_ref(), rect.0, rect.1, rect.2, rect.3);
             self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
             self.gl.uniform_1_f32(self.u_angle.as_ref(), angle);
+            self.gl.uniform_1_f32(self.u_bgra.as_ref(), 0.0);
             self.gl.uniform_1_f32(self.u_checker.as_ref(), 0.0);
             self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             self.gl.uniform_1_f32(self.u_checker.as_ref(), 0.0);
@@ -424,6 +453,7 @@ impl Gpu {
                 .uniform_4_f32(self.u_rect.as_ref(), r.0, r.1, r.2, r.3);
             self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
             self.gl.uniform_1_f32(self.u_angle.as_ref(), angle);
+            self.gl.uniform_1_f32(self.u_bgra.as_ref(), if cfg!(target_endian = "little") { 1.0 } else { 0.0 });
             self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
     }
@@ -437,7 +467,7 @@ unsafe fn upload(
     rgba: &[u8],
     mip: bool,
 ) {
-    let reuse = matches!(slot, Some(t) if t.w == w && t.h == h);
+    let reuse = matches!(slot, Some(t) if t.w == w && t.h == h && t.mip == mip);
     if reuse {
         let t = slot.as_ref().unwrap();
         gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
@@ -490,7 +520,7 @@ unsafe fn upload(
             glow::UNSIGNED_BYTE,
             glow::PixelUnpackData::Slice(Some(rgba)),
         );
-        *slot = Some(Tex { id, w, h });
+        *slot = Some(Tex { id, w, h, mip });
     }
     if mip {
         gl.generate_mipmap(glow::TEXTURE_2D);

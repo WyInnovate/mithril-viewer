@@ -493,7 +493,11 @@ impl App {
             Ok(l) => {
                 let dims = l.image.dimensions();
                 if let Some(gpu) = &mut self.gpu {
-                    gpu.set_image(&l.image);
+                    if l.anim.is_some() {
+                        gpu.set_anim_frame(&l.image);
+                    } else {
+                        gpu.set_image(&l.image);
+                    }
                 }
                 self.src = Some(Source {
                     dims,
@@ -1998,7 +2002,7 @@ impl App {
         let Some(gpu) = self.gpu.as_mut() else { return };
         if let Some(anim) = &mut self.anim
             && let Some(frame) = anim.take_dirty() {
-                gpu.set_image(frame);
+                gpu.set_anim_frame(frame);
             }
         if let Some(hb) = &header {
             gpu.set_overlay(gpu::HEADER, hb, w, hh);
