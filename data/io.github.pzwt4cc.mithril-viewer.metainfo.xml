@@ -54,6 +54,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.1" date="2026-12-20">
+      <description>
+        <p>Fixed transparency checkerboard rendering, optimized image loading and animation texture uploads, overlapped initial load with EGL startup, added Nix flake support, and refreshed documentation and screenshots.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-02">
       <description>
         <p>Added Wayland touchpad gestures (pinch-to-zoom, two-finger swipe navigation, and circular rotation), Alt key toggle for the top header bar, scrollable settings menu and properties sidebar in small windows, Void Linux packaging, and automated AppImage release builds.</p>
