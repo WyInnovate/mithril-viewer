@@ -418,7 +418,6 @@ impl Gpu {
             self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
             self.gl.uniform_1_f32(self.u_angle.as_ref(), angle);
             self.gl.uniform_1_f32(self.u_bgra.as_ref(), 0.0);
-            self.gl.uniform_1_f32(self.u_checker.as_ref(), 0.0);
             self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             self.gl.uniform_1_f32(self.u_checker.as_ref(), 0.0);
             self.gl.disable(glow::SCISSOR_TEST);
