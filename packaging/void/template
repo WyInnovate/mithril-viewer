@@ -11,7 +11,7 @@ maintainer="pzwt4cc <dotsenkoviktor8t@gmail.com>"
 license="MIT, OFL-1.1"
 homepage="https://github.com/pzwt4cc/mithril-viewer"
 distfiles="https://github.com/pzwt4cc/mithril-viewer/archive/refs/tags/v${version}.tar.gz"
-checksum=7e83526b2f71f9df7612419f50db7277fa522e6e2cbc7b9f8a88864898aa233b
+checksum=9fd5b737df29df92d04149c9e9f24d7afbc32b998d6db3c781bb2be31b0be97d
 
 post_install() {
 	local appid="io.github.pzwt4cc.mithril-viewer"
