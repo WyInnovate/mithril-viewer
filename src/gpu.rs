@@ -35,11 +35,20 @@ const VERT: &str = r#"#version 300 es
 uniform vec4 u_rect;
 uniform vec2 u_res;
 uniform float u_angle;
+uniform vec2 u_xform;
 out vec2 v_uv;
 void main() {
     vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
     v_uv = c;
     vec2 local = (c - 0.5) * u_rect.zw;
+    if (u_xform.x != 0.0) {
+        float bcs = cos(u_xform.x);
+        float bsn = sin(u_xform.x);
+        local = vec2(local.x * bcs - local.y * bsn, local.x * bsn + local.y * bcs);
+    }
+    if (u_xform.y > 0.5) {
+        local.x = -local.x;
+    }
     float cs = cos(u_angle);
     float sn = sin(u_angle);
     vec2 rot = vec2(local.x * cs - local.y * sn, local.x * sn + local.y * cs);
@@ -100,6 +109,7 @@ pub struct Gpu {
     u_res: Option<glow::UniformLocation>,
     u_alpha: Option<glow::UniformLocation>,
     u_angle: Option<glow::UniformLocation>,
+    u_xform: Option<glow::UniformLocation>,
     u_corner: Option<glow::UniformLocation>,
     u_checker: Option<glow::UniformLocation>,
     u_chk0: Option<glow::UniformLocation>,
@@ -219,6 +229,7 @@ impl Gpu {
             u_res,
             u_alpha,
             u_angle,
+            u_xform,
             u_corner,
             u_checker,
             u_chk0,
@@ -232,6 +243,7 @@ impl Gpu {
             let u_res = gl.get_uniform_location(program, "u_res");
             let u_alpha = gl.get_uniform_location(program, "u_alpha");
             let u_angle = gl.get_uniform_location(program, "u_angle");
+            let u_xform = gl.get_uniform_location(program, "u_xform");
             let u_corner = gl.get_uniform_location(program, "u_corner");
             let u_checker = gl.get_uniform_location(program, "u_checker");
             let u_chk0 = gl.get_uniform_location(program, "u_chk0");
@@ -239,7 +251,7 @@ impl Gpu {
             let u_bgra = gl.get_uniform_location(program, "u_bgra");
             let max_tex = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(1024) as u32;
             (
-                program, vao, u_rect, u_res, u_alpha, u_angle, u_corner, u_checker, u_chk0, u_chk1,
+                program, vao, u_rect, u_res, u_alpha, u_angle, u_xform, u_corner, u_checker, u_chk0, u_chk1,
                 u_bgra, max_tex,
             )
         };
@@ -254,6 +266,7 @@ impl Gpu {
             u_res,
             u_alpha,
             u_angle,
+            u_xform,
             u_corner,
             u_checker,
             u_chk0,
@@ -380,6 +393,8 @@ impl Gpu {
         clip: (i32, i32, u32, u32),
         alpha: f32,
         angle: f32,
+        base_rot: f32,
+        flipped: bool,
         checker: bool,
         is_light: bool,
     ) {
@@ -413,6 +428,7 @@ impl Gpu {
                 .uniform_4_f32(self.u_rect.as_ref(), rect.0, rect.1, rect.2, rect.3);
             self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
             self.gl.uniform_1_f32(self.u_angle.as_ref(), angle);
+            self.gl.uniform_2_f32(self.u_xform.as_ref(), base_rot, if flipped { 1.0 } else { 0.0 });
             self.gl.uniform_1_f32(self.u_bgra.as_ref(), 0.0);
             self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             self.gl.uniform_1_f32(self.u_checker.as_ref(), 0.0);
@@ -448,6 +464,7 @@ impl Gpu {
                 .uniform_4_f32(self.u_rect.as_ref(), r.0, r.1, r.2, r.3);
             self.gl.uniform_1_f32(self.u_alpha.as_ref(), alpha);
             self.gl.uniform_1_f32(self.u_angle.as_ref(), angle);
+            self.gl.uniform_2_f32(self.u_xform.as_ref(), 0.0, 0.0);
             self.gl.uniform_1_f32(self.u_bgra.as_ref(), if cfg!(target_endian = "little") { 1.0 } else { 0.0 });
             self.gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }

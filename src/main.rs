@@ -460,11 +460,20 @@ impl App {
         }
     }
 
-    fn image_dims(&self) -> Option<(u32, u32)> {
+    fn raw_image_dims(&self) -> Option<(u32, u32)> {
         self.image
             .as_ref()
             .map(RgbaImage::dimensions)
             .or_else(|| self.src.map(|s| s.dims))
+    }
+
+    fn image_dims(&self) -> Option<(u32, u32)> {
+        let (w, h) = self.raw_image_dims()?;
+        if self.anim.is_none() && self.rotation % 2 == 1 {
+            Some((h, w))
+        } else {
+            Some((w, h))
+        }
     }
 
     fn has_image(&self) -> bool {
@@ -856,36 +865,27 @@ impl App {
     }
 
     fn rotate(&mut self, clockwise: bool) {
-        if self.crop_active() || self.dialog.is_some() {
+        if self.crop_active() || self.dialog.is_some() || !self.has_image() {
             return;
         }
-        if self.anim.is_none()
-            && let Err(e) = self.ensure_image()
-        {
-            self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
-            return;
-        }
-        let Some(img) = self.image.take() else { return };
-        let rotated = if clockwise {
-            imageops::rotate90(&img)
-        } else {
-            imageops::rotate270(&img)
-        };
         self.rotation = if clockwise ^ self.flipped {
             (self.rotation + 1) % 4
         } else {
             (self.rotation + 3) % 4
         };
         if let Some(anim) = &mut self.anim {
-            anim.rotate(clockwise);
-        } else {
-            if let Some(gpu) = &mut self.gpu {
-                gpu.set_image(&rotated);
+            if let Some(img) = self.image.take() {
+                let rotated = if clockwise {
+                    imageops::rotate90(&img)
+                } else {
+                    imageops::rotate270(&img)
+                };
+                anim.rotate(clockwise);
+                self.image = Some(rotated);
             }
+        } else {
             self.modified = self.cropped || self.rotation != 0 || self.flipped;
         }
-        self.image = Some(rotated);
-        self.maybe_release_image();
         self.view.reset();
         self.angle = Fade {
             v: if clockwise { -FRAC_PI_2 } else { FRAC_PI_2 },
@@ -895,34 +895,28 @@ impl App {
     }
 
     fn flip(&mut self, horizontal: bool) {
-        if self.crop_active() || self.dialog.is_some() {
+        if self.crop_active() || self.dialog.is_some() || !self.has_image() {
             return;
         }
-        if self.anim.is_none()
-            && let Err(e) = self.ensure_image()
-        {
-            self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
-            return;
-        }
-        let Some(mut img) = self.image.take() else { return };
         if horizontal {
-            imageops::flip_horizontal_in_place(&mut img);
             self.flipped = !self.flipped;
         } else {
-            imageops::flip_vertical_in_place(&mut img);
             self.flipped = !self.flipped;
             self.rotation = (self.rotation + 2) % 4;
         }
         if let Some(anim) = &mut self.anim {
-            anim.flip(horizontal);
-        } else {
-            if let Some(gpu) = &mut self.gpu {
-                gpu.set_image(&img);
+            if let Some(mut img) = self.image.take() {
+                if horizontal {
+                    imageops::flip_horizontal_in_place(&mut img);
+                } else {
+                    imageops::flip_vertical_in_place(&mut img);
+                }
+                anim.flip(horizontal);
+                self.image = Some(img);
             }
+        } else {
             self.modified = self.cropped || self.rotation != 0 || self.flipped;
         }
-        self.image = Some(img);
-        self.maybe_release_image();
         self.redraw();
     }
 
@@ -933,11 +927,21 @@ impl App {
         let modified = self.modified;
         let img = if !modified {
             None
+        } else if let Some(a) = &self.anim {
+            Some(a.current().clone())
         } else {
-            self.anim
-                .as_ref()
-                .map(|a| a.current().clone())
-                .or_else(|| self.image.clone())
+            let base = if let Some(i) = &self.image {
+                i.clone()
+            } else {
+                match loader::load(&path) {
+                    Ok(l) => l.image,
+                    Err(e) => {
+                        self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
+                        return;
+                    }
+                }
+            };
+            Some(materialize_transform(base, self.rotation, self.flipped))
         };
         let format = self.src.and_then(|s| s.format);
         let proxy = self.proxy.clone();
@@ -955,11 +959,15 @@ impl App {
             self.show_toast(format!("{}: {e}", tr("toast.copy_failed")));
             return;
         }
+        let xformed = (self.anim.is_none() && (self.rotation != 0 || self.flipped)).then(|| {
+            materialize_transform(self.image.as_ref().unwrap().clone(), self.rotation, self.flipped)
+        });
         let msg = {
             let Some(img) = self
                 .anim
                 .as_ref()
                 .map(|a| a.current())
+                .or(xformed.as_ref())
                 .or(self.image.as_ref())
             else {
                 return;
@@ -1289,24 +1297,41 @@ impl App {
         if self.ensure_image().is_err() {
             return false;
         }
-        let Some(img) = self.image.as_ref() else {
+        let Some(raw_img) = self.image.take() else {
             return false;
         };
+        let rotated_or_flipped = self.rotation != 0 || self.flipped;
+        let orig_rot = self.rotation;
+        let orig_flip = self.flipped;
+        let mat = if rotated_or_flipped {
+            materialize_transform(raw_img, orig_rot, orig_flip)
+        } else {
+            raw_img
+        };
         self.crop_backup = Some(CropBackup {
-            image: img.clone(),
+            image: mat.clone(),
             src: self.src,
             info: self.info.clone(),
             modified: self.modified,
-            rotation: self.rotation,
-            flipped: self.flipped,
+            rotation: 0,
+            flipped: false,
             cropped: self.cropped,
         });
+        self.image = Some(mat);
+        let img = self.image.as_ref().unwrap();
         let (iw, ih) = img.dimensions();
         let x = (c.rect[0].round().max(0.0) as u32).min(iw.saturating_sub(1));
         let y = (c.rect[1].round().max(0.0) as u32).min(ih.saturating_sub(1));
         let w = ((c.rect[2] - c.rect[0]).round().max(1.0) as u32).min(iw - x);
         let h = ((c.rect[3] - c.rect[1]).round().max(1.0) as u32).min(ih - y);
         if (x, y, w, h) == (0, 0, iw, ih) {
+            if rotated_or_flipped {
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.set_image(img);
+                }
+                self.rotation = 0;
+                self.flipped = false;
+            }
             self.redraw();
             return false;
         }
@@ -1516,7 +1541,12 @@ impl App {
     fn save_to_path(&mut self, target: &std::path::Path) -> Result<(), String> {
         use std::io::Write;
         self.ensure_image()?;
-        let img = self.image.as_ref().ok_or("no image")?;
+        let img = self.image.take().ok_or("no image")?;
+        let img = if self.anim.is_none() && (self.rotation != 0 || self.flipped) {
+            materialize_transform(img, self.rotation, self.flipped)
+        } else {
+            img
+        };
         let orig_ext = target
             .extension()
             .map(|e| e.to_string_lossy().into_owned())
@@ -1527,7 +1557,16 @@ impl App {
         };
         let file = std::fs::File::create(target).map_err(|e| e.to_string())?;
         let mut w = std::io::BufWriter::new(file);
-        write_image(img, &mut w, fmt)?;
+        let res = write_image(&img, &mut w, fmt);
+        self.image = Some(img);
+        if self.anim.is_none() && (self.rotation != 0 || self.flipped) {
+            if let Some(gpu) = &mut self.gpu {
+                gpu.set_image(self.image.as_ref().unwrap());
+            }
+            self.rotation = 0;
+            self.flipped = false;
+        }
+        res?;
         w.flush().map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -1551,13 +1590,15 @@ impl App {
     fn save_copy(&mut self) -> Result<PathBuf, String> {
         use std::io::Write;
 
-        self.ensure_image()?;
-        let img = self.image.as_ref().ok_or("no image")?;
-        let path = self.path.as_ref().ok_or("no path")?;
+        let path = self.path.clone().ok_or("no path")?;
         let orig_ext = path
             .extension()
             .map(|e| e.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let same_fmt = matches!(
+            self.src.and_then(|s| s.format),
+            Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP | ImageFormat::Bmp)
+        ) && !orig_ext.is_empty();
         let (fmt, ext) = match self.src.and_then(|s| s.format) {
             Some(
                 f @ (ImageFormat::Png
@@ -1585,6 +1626,21 @@ impl App {
             n += 1;
         }
 
+        if !self.modified
+            && !self.cropped
+            && self.rotation == 0
+            && !self.flipped
+            && same_fmt
+        {
+            std::fs::copy(&path, &out).map_err(|e| e.to_string())?;
+            return Ok(out);
+        }
+        self.ensure_image()?;
+        let raw_img = self.image.as_ref().ok_or("no image")?;
+        let xformed = (self.anim.is_none() && (self.rotation != 0 || self.flipped)).then(|| {
+            materialize_transform(raw_img.clone(), self.rotation, self.flipped)
+        });
+        let img = xformed.as_ref().unwrap_or(raw_img);
         let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
         let mut w = std::io::BufWriter::new(file);
         write_image(img, &mut w, fmt)?;
@@ -1599,18 +1655,21 @@ impl App {
         }
         let img = if let Some(a) = &self.anim {
             a.current().clone()
-        } else if let Some(i) = &self.image {
-            i.clone()
-        } else if let Some(path) = &self.path {
-            match loader::load(path) {
-                Ok(l) => l.image,
-                Err(e) => {
-                    self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
-                    return;
-                }
-            }
         } else {
-            return;
+            let base = if let Some(i) = &self.image {
+                i.clone()
+            } else if let Some(path) = &self.path {
+                match loader::load(path) {
+                    Ok(l) => l.image,
+                    Err(e) => {
+                        self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
+                        return;
+                    }
+                }
+            } else {
+                return;
+            };
+            materialize_transform(base, self.rotation, self.flipped)
         };
         self.close_menu();
         self.printing = true;
@@ -2075,7 +2134,13 @@ impl App {
             }
         }
 
-        let draw_dims = self.image_dims();
+        let draw_dims = self.raw_image_dims();
+        let base_rot = if self.anim.is_none() {
+            self.rotation as f32 * FRAC_PI_2
+        } else {
+            0.0
+        };
+        let draw_flip = self.anim.is_none() && self.flipped;
         let Some(gpu) = self.gpu.as_mut() else { return };
         if let Some(anim) = &mut self.anim
             && let Some(frame) = anim.take_dirty() {
@@ -2135,6 +2200,8 @@ impl App {
                 (vx, vy, vw, vh),
                 self.appear.v,
                 self.angle.v,
+                base_rot,
+                draw_flip,
                 self.src.map(|s| s.has_alpha).unwrap_or(false),
                 theme::current().is_light,
             );
@@ -2982,6 +3049,19 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
+fn materialize_transform(mut img: RgbaImage, rotation: u8, flipped: bool) -> RgbaImage {
+    img = match rotation % 4 {
+        1 => imageops::rotate90(&img),
+        2 => imageops::rotate180(&img),
+        3 => imageops::rotate270(&img),
+        _ => img,
+    };
+    if flipped {
+        imageops::flip_horizontal_in_place(&mut img);
+    }
+    img
+}
+
 fn write_image(
     img: &RgbaImage,
     w: &mut std::io::BufWriter<std::fs::File>,
@@ -3072,5 +3152,27 @@ mod tests {
             assert_eq!(loaded.image.dimensions(), (8, 8));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_materialize_transform_dihedral() {
+        let mut src = RgbaImage::new(2, 3);
+        for y in 0..3 {
+            for x in 0..2 {
+                src.put_pixel(x, y, image::Rgba([(x * 80) as u8, (y * 60) as u8, 10, 255]));
+            }
+        }
+        // R^4 == id
+        let mut r = src.clone();
+        for _ in 0..4 {
+            r = materialize_transform(r, 1, false);
+        }
+        assert_eq!(r, src);
+        // M * R == materialize(src, 1, true)
+        let mr = imageops::flip_horizontal(&imageops::rotate90(&src));
+        assert_eq!(materialize_transform(src.clone(), 1, true), mr);
+        // V == M * R^2
+        let v = imageops::flip_vertical(&src);
+        assert_eq!(materialize_transform(src, 2, true), v);
     }
 }
