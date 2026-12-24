@@ -29,7 +29,7 @@ use std::{
 };
 
 use fontdue::{Font, FontSettings};
-use image::{DynamicImage, ImageFormat, RgbaImage, imageops};
+use image::{ImageFormat, RgbaImage, imageops};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -61,6 +61,7 @@ use view::{View, fill_scale, fit_scale};
 use wayland_gestures::{GestureEvent, WaylandGestures};
 
 const APP_ID: &str = "io.github.pzwt4cc.mithril-viewer";
+const RELOAD_THRESHOLD_BYTES: usize = 128 * 1024 * 1024;
 
 static ICON_PNG: &[u8] = include_bytes!("../data/icons/hicolor/256x256/apps/io.github.pzwt4cc.mithril-viewer.png");
 
@@ -448,7 +449,7 @@ impl App {
             self.side.v,
         );
         lay.sidebar_scroll = self.sidebar_scroll;
-        lay.empty = self.image.is_none();
+        lay.empty = !self.has_image();
         lay.header_visible = !self.header_hidden && !self.crop_active();
         Some(lay)
     }
@@ -457,6 +458,44 @@ impl App {
         if let (Some(path), Some(src)) = (&self.path, self.src) {
             self.info = Some(Info::gather(path, src.dims, src.format, src.has_alpha));
         }
+    }
+
+    fn image_dims(&self) -> Option<(u32, u32)> {
+        self.image
+            .as_ref()
+            .map(RgbaImage::dimensions)
+            .or_else(|| self.src.map(|s| s.dims))
+    }
+
+    fn has_image(&self) -> bool {
+        self.image.is_some() || self.src.is_some()
+    }
+
+    fn maybe_release_image(&mut self) {
+        if !self.modified
+            && !self.cropped
+            && self.rotation == 0
+            && !self.flipped
+            && self.anim.is_none()
+            && self.crop.is_none()
+            && self.crop_backup.is_none()
+            && self
+                .image
+                .as_ref()
+                .is_some_and(|i| i.as_raw().len() > RELOAD_THRESHOLD_BYTES)
+        {
+            self.image = None;
+        }
+    }
+
+    fn ensure_image(&mut self) -> Result<(), String> {
+        if self.image.is_some() {
+            return Ok(());
+        }
+        let path = self.path.clone().ok_or("no path")?;
+        let loaded = loader::load(&path).map_err(|e| e.to_string())?;
+        self.image = Some(loaded.image);
+        Ok(())
     }
 
     fn rescan(&mut self) {
@@ -527,6 +566,9 @@ impl App {
                 self.rotation = 0;
                 self.flipped = false;
                 self.cropped = false;
+                if self.gpu.is_some() {
+                    self.maybe_release_image();
+                }
                 self.drag_hide = Fade::new(0.0);
                 self.dragging = false;
                 self.click_tracker.clear();
@@ -817,6 +859,12 @@ impl App {
         if self.crop_active() || self.dialog.is_some() {
             return;
         }
+        if self.anim.is_none()
+            && let Err(e) = self.ensure_image()
+        {
+            self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
+            return;
+        }
         let Some(img) = self.image.take() else { return };
         let rotated = if clockwise {
             imageops::rotate90(&img)
@@ -837,6 +885,7 @@ impl App {
             self.modified = self.cropped || self.rotation != 0 || self.flipped;
         }
         self.image = Some(rotated);
+        self.maybe_release_image();
         self.view.reset();
         self.angle = Fade {
             v: if clockwise { -FRAC_PI_2 } else { FRAC_PI_2 },
@@ -847,6 +896,12 @@ impl App {
 
     fn flip(&mut self, horizontal: bool) {
         if self.crop_active() || self.dialog.is_some() {
+            return;
+        }
+        if self.anim.is_none()
+            && let Err(e) = self.ensure_image()
+        {
+            self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
             return;
         }
         let Some(mut img) = self.image.take() else { return };
@@ -867,6 +922,7 @@ impl App {
             self.modified = self.cropped || self.rotation != 0 || self.flipped;
         }
         self.image = Some(img);
+        self.maybe_release_image();
         self.redraw();
     }
 
@@ -874,13 +930,16 @@ impl App {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let img = self
-            .anim
-            .as_ref()
-            .map(|a| a.current().clone())
-            .or_else(|| self.image.clone());
-        let format = self.src.and_then(|s| s.format);
         let modified = self.modified;
+        let img = if !modified {
+            None
+        } else {
+            self.anim
+                .as_ref()
+                .map(|a| a.current().clone())
+                .or_else(|| self.image.clone())
+        };
+        let format = self.src.and_then(|s| s.format);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
             let res = wallpaper::set(&path, img.as_ref(), format, modified);
@@ -889,6 +948,13 @@ impl App {
     }
 
     fn copy_image(&mut self) {
+        if self.anim.is_none()
+            && self.image.is_none()
+            && let Err(e) = self.ensure_image()
+        {
+            self.show_toast(format!("{}: {e}", tr("toast.copy_failed")));
+            return;
+        }
         let msg = {
             let Some(img) = self
                 .anim
@@ -914,6 +980,7 @@ impl App {
                 None => tr("toast.copy_failed").to_string(),
             }
         };
+        self.maybe_release_image();
         self.show_toast(msg);
     }
 
@@ -935,7 +1002,7 @@ impl App {
 
     fn zoom_at_point(&mut self, pos: (f64, f64), steps: f32, snap: bool) {
         let Some(lay) = self.layout() else { return };
-        let Some(imgd) = self.image.as_ref().map(|i| i.dimensions()) else {
+        let Some(imgd) = self.image_dims() else {
             return;
         };
         let (vx, vy, vw, vh) = lay.viewport();
@@ -990,7 +1057,7 @@ impl App {
 
     fn toggle_zoom_at(&mut self, pos: (f64, f64)) {
         let Some(lay) = self.layout() else { return };
-        let Some(imgd) = self.image.as_ref().map(|i| i.dimensions()) else {
+        let Some(imgd) = self.image_dims() else {
             return;
         };
         if self.view.is_zoomed() {
@@ -1010,7 +1077,7 @@ impl App {
 
     fn pan_by(&mut self, dx: f32, dy: f32, immediate: bool) {
         let Some(lay) = self.layout() else { return };
-        let Some(imgd) = self.image.as_ref().map(|i| i.dimensions()) else {
+        let Some(imgd) = self.image_dims() else {
             return;
         };
         let (_, _, vw, vh) = lay.viewport();
@@ -1073,7 +1140,7 @@ impl App {
     }
 
     fn crop_screen(&self, lay: &Layout, rect: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
-        let (iw, ih) = self.image.as_ref()?.dimensions();
+        let (iw, ih) = self.image_dims()?;
         let k = self.view.cur_scale;
         let (vx, vy, vw, vh) = lay.viewport();
         let cx = vx as f32 + vw as f32 / 2.0 + self.view.cur_pan.0;
@@ -1120,7 +1187,7 @@ impl App {
             self.show_toast(tr("toast.crop_gif").to_string());
             return;
         }
-        let Some((iw, ih)) = self.image.as_ref().map(|i| i.dimensions()) else {
+        let Some((iw, ih)) = self.image_dims() else {
             return;
         };
         let Some(lay) = self.layout() else { return };
@@ -1144,7 +1211,7 @@ impl App {
 
     fn crop_ratio(&self) -> Option<f32> {
         let c = self.crop.as_ref()?;
-        let (iw, ih) = self.image.as_ref()?.dimensions();
+        let (iw, ih) = self.image_dims()?;
         let r = match PRESETS[c.preset] {
             Preset::Free => return None,
             Preset::Original => iw as f32 / ih as f32,
@@ -1154,7 +1221,7 @@ impl App {
     }
 
     fn set_crop_preset(&mut self, i: usize) {
-        let Some((iw, ih)) = self.image.as_ref().map(|im| im.dimensions()) else {
+        let Some((iw, ih)) = self.image_dims() else {
             return;
         };
         let center = {
@@ -1196,7 +1263,7 @@ impl App {
     }
 
     fn commit_crop_field(&mut self) {
-        let Some((iw, ih)) = self.image.as_ref().map(|im| im.dimensions()) else {
+        let Some((iw, ih)) = self.image_dims() else {
             return;
         };
         let Some(c) = &mut self.crop else { return };
@@ -1219,6 +1286,9 @@ impl App {
         let Some(c) = self.crop.take() else {
             return false;
         };
+        if self.ensure_image().is_err() {
+            return false;
+        }
         let Some(img) = self.image.as_ref() else {
             return false;
         };
@@ -1287,7 +1357,7 @@ impl App {
     }
 
     fn update_crop_drag(&mut self) {
-        let Some((iw, ih)) = self.image.as_ref().map(|i| i.dimensions()) else {
+        let Some((iw, ih)) = self.image_dims() else {
             return;
         };
         let k = self.view.cur_scale.max(1e-6);
@@ -1345,6 +1415,7 @@ impl App {
                     self.rotation = b.rotation;
                     self.flipped = b.flipped;
                     self.cropped = b.cropped;
+                    self.maybe_release_image();
                     self.sidebar_dirty = true;
                     self.header_dirty = true;
                     self.view.reset();
@@ -1442,8 +1513,9 @@ impl App {
         }
     }
 
-    fn save_to_path(&self, target: &std::path::Path) -> Result<(), String> {
+    fn save_to_path(&mut self, target: &std::path::Path) -> Result<(), String> {
         use std::io::Write;
+        self.ensure_image()?;
         let img = self.image.as_ref().ok_or("no image")?;
         let orig_ext = target
             .extension()
@@ -1455,14 +1527,7 @@ impl App {
         };
         let file = std::fs::File::create(target).map_err(|e| e.to_string())?;
         let mut w = std::io::BufWriter::new(file);
-        let result = if fmt == ImageFormat::Jpeg {
-            let rgb = DynamicImage::ImageRgba8(img.clone()).into_rgb8();
-            let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut w, 92);
-            DynamicImage::ImageRgb8(rgb).write_with_encoder(enc)
-        } else {
-            DynamicImage::ImageRgba8(img.clone()).write_to(&mut w, fmt)
-        };
-        result.map_err(|e| e.to_string())?;
+        write_image(img, &mut w, fmt)?;
         w.flush().map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -1475,6 +1540,7 @@ impl App {
         self.rotation = 0;
         self.flipped = false;
         self.cropped = false;
+        self.maybe_release_image();
         self.refresh_info();
         self.sidebar_dirty = true;
         self.header_dirty = true;
@@ -1482,9 +1548,10 @@ impl App {
         Ok(())
     }
 
-    fn save_copy(&self) -> Result<PathBuf, String> {
+    fn save_copy(&mut self) -> Result<PathBuf, String> {
         use std::io::Write;
 
+        self.ensure_image()?;
         let img = self.image.as_ref().ok_or("no image")?;
         let path = self.path.as_ref().ok_or("no path")?;
         let orig_ext = path
@@ -1520,15 +1587,9 @@ impl App {
 
         let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
         let mut w = std::io::BufWriter::new(file);
-        let result = if fmt == ImageFormat::Jpeg {
-            let rgb = DynamicImage::ImageRgba8(img.clone()).into_rgb8();
-            let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut w, 92);
-            DynamicImage::ImageRgb8(rgb).write_with_encoder(enc)
-        } else {
-            DynamicImage::ImageRgba8(img.clone()).write_to(&mut w, fmt)
-        };
-        result.map_err(|e| e.to_string())?;
+        write_image(img, &mut w, fmt)?;
         w.flush().map_err(|e| e.to_string())?;
+        self.maybe_release_image();
         Ok(out)
     }
 
@@ -1536,12 +1597,19 @@ impl App {
         if self.printing {
             return;
         }
-        let Some(img) = self
-            .anim
-            .as_ref()
-            .map(|a| a.current().clone())
-            .or_else(|| self.image.clone())
-        else {
+        let img = if let Some(a) = &self.anim {
+            a.current().clone()
+        } else if let Some(i) = &self.image {
+            i.clone()
+        } else if let Some(path) = &self.path {
+            match loader::load(path) {
+                Ok(l) => l.image,
+                Err(e) => {
+                    self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
+                    return;
+                }
+            }
+        } else {
             return;
         };
         self.close_menu();
@@ -1748,7 +1816,7 @@ impl App {
 
         let snap = (vw, vh) != self.last_vp;
         self.last_vp = (vw, vh);
-        if let Some(dims) = self.image.as_ref().map(|i| i.dimensions()) {
+        if let Some(dims) = self.image_dims() {
             self.view.clamp_pan(dims, (vw, vh));
             if self.view.step(dims, (vw, vh), dt, snap) {
                 image_moving = true;
@@ -1965,7 +2033,7 @@ impl App {
 
         let mut empty_upload = None;
         let mut empty_pos = None;
-        if self.image.is_none() {
+        if !self.has_image() {
             let sc = lay.scale;
             let (cx, y0) = lay.start_origin();
             let (ew, eh) = ((START_W * sc).round() as u32, (START_H * sc).round() as u32);
@@ -2007,6 +2075,7 @@ impl App {
             }
         }
 
+        let draw_dims = self.image_dims();
         let Some(gpu) = self.gpu.as_mut() else { return };
         if let Some(anim) = &mut self.anim
             && let Some(frame) = anim.take_dirty() {
@@ -2049,8 +2118,7 @@ impl App {
         };
         gpu.draw_overlay_scaled(gpu::BG, (0.0, 0.0, w as f32, h as f32), bg_alpha);
 
-        if let Some(img) = &self.image {
-            let dims = img.dimensions();
+        if let Some(dims) = draw_dims {
             let k = self.view.cur_scale * (0.96 + 0.04 * self.appear.v);
             let (dw, dh) = (dims.0 as f32 * k, dims.1 as f32 * k);
             let cx = vx as f32 + vw as f32 / 2.0 + self.view.cur_pan.0;
@@ -2217,6 +2285,7 @@ impl ApplicationHandler<UserEvent> for App {
                         gpu.set_image(img);
                     }
                 }
+                self.maybe_release_image();
                 self.wayland_gestures = wayland_gestures::start(
                     &window,
                     self.proxy.clone(),
@@ -2390,7 +2459,7 @@ impl ApplicationHandler<UserEvent> for App {
                             }
                         if self.crop_active() {
                             self.apply_crop();
-                        } else if self.image.is_none() {
+                        } else if !self.has_image() {
                             self.pick_file();
                         }
                     }
@@ -2555,9 +2624,8 @@ impl ApplicationHandler<UserEvent> for App {
                     .layout()
                     .and_then(|lay| {
                         let (_, _, vw, vh) = lay.viewport();
-                        self.image
-                            .as_ref()
-                            .map(|img| self.view.can_pan(img.dimensions(), (vw, vh)))
+                        self.image_dims()
+                            .map(|dims| self.view.can_pan(dims, (vw, vh)))
                     })
                     .unwrap_or((false, false));
                 let allow_nav = !self.crop_active() && self.dialog.is_none() && self.menu.is_none();
@@ -2687,7 +2755,7 @@ impl ApplicationHandler<UserEvent> for App {
                     && px < (vx + vw as i32) as f64
                     && py >= vy as f64
                     && py < (vy + vh as i32) as f64;
-                if inside && self.image.is_some() {
+                if inside && self.has_image() {
                     self.open_menu();
                 } else {
                     self.close_menu();
@@ -2848,7 +2916,7 @@ impl ApplicationHandler<UserEvent> for App {
                         let _ = window.drag_window();
                     }
                     None if self.cursor.0 < (lay.win.0 as i32 - lay.sidebar_w) as f64 => {
-                        if self.image.is_some()
+                        if self.has_image()
                             && !self.crop_active()
                             && self.click_tracker.on_press(self.cursor, lay.scale, Instant::now())
                         {
@@ -2864,7 +2932,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let new = (position.x, position.y);
-                if self.dragging && self.image.is_some() {
+                if self.dragging && self.has_image() {
                     let scale = self.layout().map(|l| l.scale).unwrap_or(1.0);
                     self.click_tracker.on_move(new, scale);
                     let dx = (new.0 - self.cursor.0) as f32;
@@ -2914,6 +2982,31 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
+fn write_image(
+    img: &RgbaImage,
+    w: &mut std::io::BufWriter<std::fs::File>,
+    fmt: ImageFormat,
+) -> Result<(), String> {
+    if fmt == ImageFormat::Jpeg {
+        let raw = img.as_raw();
+        let mut rgb = Vec::with_capacity((img.width() * img.height()) as usize * 3);
+        for px in raw.chunks_exact(4) {
+            rgb.extend_from_slice(&px[..3]);
+        }
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(w, 92);
+        image::ImageEncoder::write_image(
+            enc,
+            &rgb,
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| e.to_string())
+    } else {
+        img.write_to(w, fmt).map_err(|e| e.to_string())
+    }
+}
+
 fn main() {
     let config = config::load();
     theme::init(config.theme);
@@ -2958,3 +3051,26 @@ fn main() {
     event_loop.run_app(&mut app).unwrap();
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_write_image_png_and_jpeg() {
+        let dir = std::env::temp_dir().join(format!("mithril_write_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = RgbaImage::from_pixel(8, 8, image::Rgba([20, 140, 220, 255]));
+        for (name, fmt) in [("a.png", ImageFormat::Png), ("b.jpg", ImageFormat::Jpeg)] {
+            let path = dir.join(name);
+            let file = std::fs::File::create(&path).unwrap();
+            let mut w = std::io::BufWriter::new(file);
+            write_image(&img, &mut w, fmt).unwrap();
+            drop(w);
+            let loaded = loader::load(&path).unwrap();
+            assert_eq!(loaded.image.dimensions(), (8, 8));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
