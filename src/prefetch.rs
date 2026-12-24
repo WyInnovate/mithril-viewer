@@ -75,6 +75,9 @@ impl Prefetcher {
                         if worker_epoch.load(Ordering::Relaxed) != job_epoch {
                             break;
                         }
+                        if exceeds_cache_budget(&path) {
+                            continue;
+                        }
                         if let Ok(loaded) = loader::load(&path) {
                             if worker_epoch.load(Ordering::Relaxed) != job_epoch {
                                 break;
@@ -152,6 +155,22 @@ impl Drop for Prefetcher {
     }
 }
 
+fn exceeds_cache_budget(path: &Path) -> bool {
+    let Ok(reader) = image::ImageReader::open(path) else {
+        return false;
+    };
+    let Ok(reader) = reader.with_guessed_format() else {
+        return false;
+    };
+    let Ok((w, h)) = reader.into_dimensions() else {
+        return false;
+    };
+    (w as u64)
+        .checked_mul(h as u64)
+        .and_then(|p| p.checked_mul(4))
+        .is_some_and(|bytes| bytes > MAX_CACHE_BYTES as u64)
+}
+
 fn loaded_bytes(loaded: &Loaded) -> usize {
     let base = loaded.image.as_raw().len();
     let anim = loaded.anim.as_ref().map_or(0, |a| a.memory_bytes());
@@ -209,5 +228,30 @@ mod tests {
         pf.insert(ep, svg_path.clone(), fresh);
         assert!(pf.take(&svg_path).is_some());
         pf.shutdown();
+    }
+
+    #[test]
+    fn test_prefetch_skips_oversized_dimensions() {
+        let dir = std::env::temp_dir().join(format!("mithril_pf_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.png");
+        let small = dir.join("small.png");
+        RgbaImage::new(5000, 5000).save(&big).unwrap(); // ~100 MB RGBA, tiny on disk
+        RgbaImage::new(16, 16).save(&small).unwrap();
+
+        assert!(exceeds_cache_budget(&big));
+        assert!(!exceeds_cache_budget(&small));
+
+        let (tx, rx) = mpsc::channel();
+        let mut pf = Prefetcher::with_sink(move |_ep, path, _loaded| {
+            let _ = tx.send(path);
+        });
+        pf.request(vec![big.clone(), small.clone()]);
+        let got = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(got, small);
+        assert!(rx.try_recv().is_err());
+        pf.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

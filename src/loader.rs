@@ -9,7 +9,7 @@ use std::{
 };
 
 use image::{
-    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
+    AnimationDecoder, ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
     codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
     metadata::Orientation,
 };
@@ -255,11 +255,42 @@ fn decode_static(
     format: Option<ImageFormat>,
 ) -> Result<Loaded, Box<dyn Error>> {
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    if decoder.color_type() == ColorType::Rgb8 {
+        let (w, h) = decoder.dimensions();
+        if let Some(pixels) = (w as usize).checked_mul(h as usize)
+            && let Some(rgb_len) = pixels.checked_mul(3)
+            && let Some(rgba_len) = pixels.checked_mul(4)
+            && decoder.total_bytes() == rgb_len as u64
+        {
+            // Read RGB8 directly into the final RGBA8 buffer and expand backwards in-place to avoid holding both.
+            let mut buf = vec![0u8; rgba_len];
+            decoder.read_image(&mut buf[..rgb_len])?;
+            for i in (0..pixels).rev() {
+                let s = i * 3;
+                let d = i * 4;
+                let (r, g, b) = (buf[s], buf[s + 1], buf[s + 2]);
+                buf[d] = r;
+                buf[d + 1] = g;
+                buf[d + 2] = b;
+                buf[d + 3] = 255;
+            }
+            let mut img = DynamicImage::ImageRgba8(
+                RgbaImage::from_raw(w, h, buf).expect("rgb8->rgba8 buffer size mismatch"),
+            );
+            img.apply_orientation(orientation);
+            return Ok(Loaded {
+                image: img.into_rgba8(),
+                format,
+                has_alpha: false,
+                anim: None,
+            });
+        }
+    }
     let mut img = DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
     let has_alpha = img.color().has_alpha();
     Ok(Loaded {
-        image: img.to_rgba8(),
+        image: img.into_rgba8(),
         format,
         has_alpha,
         anim: None,

@@ -11,10 +11,7 @@ use glutin::{
     surface::{Surface, SwapInterval, WindowSurface},
 };
 use glutin_winit::{ApiPreference, DisplayBuilder, GlWindow, finalize_window};
-use image::{
-    RgbaImage,
-    imageops::{self, FilterType},
-};
+use image::RgbaImage;
 use winit::{
     event_loop::ActiveEventLoop,
     raw_window_handle::HasWindowHandle,
@@ -296,11 +293,10 @@ impl Gpu {
         let tmp;
         let img = if w.max(h) > self.max_tex {
             let k = self.max_tex as f32 / w.max(h) as f32;
-            tmp = imageops::resize(
+            tmp = downsample_rgba(
                 img,
                 ((w as f32 * k) as u32).max(1),
                 ((h as f32 * k) as u32).max(1),
-                FilterType::Triangle,
             );
             &tmp
         } else {
@@ -548,4 +544,98 @@ unsafe fn build_program(gl: &glow::Context) -> Result<glow::Program, String> {
         gl.delete_shader(sh);
     }
     Ok(program)
+}
+
+// Row-streaming area box downsampler into RGBA8 so >max_tex images avoid imageops::resize's f32 full-frame buffer.
+fn downsample_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
+    let (sw, sh) = src.dimensions();
+    let dst_w = dst_w.max(1);
+    let dst_h = dst_h.max(1);
+    let sx = sw as f32 / dst_w as f32;
+    let sy = sh as f32 / dst_h as f32;
+
+    let x_spans: Vec<(u32, u32, f32, f32)> = (0..dst_w)
+        .map(|dx| {
+            let x0 = dx as f32 * sx;
+            let x1 = ((dx + 1) as f32 * sx).min(sw as f32);
+            let ix0 = (x0.floor() as u32).min(sw - 1);
+            let ix1 = (x1.ceil() as u32).clamp(ix0 + 1, sw);
+            (ix0, ix1, x0, x1)
+        })
+        .collect();
+
+    let raw = src.as_raw();
+    let row_stride = sw as usize * 4;
+    let mut out = vec![0u8; dst_w as usize * dst_h as usize * 4];
+    let mut acc = vec![[0.0f32; 4]; dst_w as usize];
+
+    for dy in 0..dst_h {
+        let y0 = dy as f32 * sy;
+        let y1 = ((dy + 1) as f32 * sy).min(sh as f32);
+        let iy0 = (y0.floor() as u32).min(sh - 1);
+        let iy1 = (y1.ceil() as u32).clamp(iy0 + 1, sh);
+        let dy_span = (y1 - y0).max(f32::EPSILON);
+        acc.fill([0.0; 4]);
+
+        for y in iy0..iy1 {
+            let wy = (y1.min((y + 1) as f32) - y0.max(y as f32)).max(0.0);
+            let row = &raw[y as usize * row_stride..(y as usize + 1) * row_stride];
+            for (dx, &(ix0, ix1, x0, x1)) in x_spans.iter().enumerate() {
+                let mut sum = [0.0f32; 4];
+                for x in ix0..ix1 {
+                    let wx = (x1.min((x + 1) as f32) - x0.max(x as f32)).max(0.0);
+                    let o = x as usize * 4;
+                    sum[0] += row[o] as f32 * wx;
+                    sum[1] += row[o + 1] as f32 * wx;
+                    sum[2] += row[o + 2] as f32 * wx;
+                    sum[3] += row[o + 3] as f32 * wx;
+                }
+                let a = &mut acc[dx];
+                a[0] += sum[0] * wy;
+                a[1] += sum[1] * wy;
+                a[2] += sum[2] * wy;
+                a[3] += sum[3] * wy;
+            }
+        }
+
+        let dst_row =
+            &mut out[dy as usize * dst_w as usize * 4..(dy as usize + 1) * dst_w as usize * 4];
+        for (dx, a) in acc.iter().enumerate() {
+            let &(_, _, x0, x1) = &x_spans[dx];
+            let inv = 1.0 / ((x1 - x0).max(f32::EPSILON) * dy_span);
+            let o = dx * 4;
+            dst_row[o] = (a[0] * inv).round().clamp(0.0, 255.0) as u8;
+            dst_row[o + 1] = (a[1] * inv).round().clamp(0.0, 255.0) as u8;
+            dst_row[o + 2] = (a[2] * inv).round().clamp(0.0, 255.0) as u8;
+            dst_row[o + 3] = (a[3] * inv).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    RgbaImage::from_raw(dst_w, dst_h, out).expect("downsample buffer size mismatch")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_downsample_rgba_preserves_color_and_edges() {
+        let solid = RgbaImage::from_pixel(135, 241, image::Rgba([200, 120, 40, 180]));
+        let ds = downsample_rgba(&solid, 93, 163);
+        assert_eq!(ds.dimensions(), (93, 163));
+        for p in ds.pixels() {
+            assert_eq!(p.0, [200, 120, 40, 180]);
+        }
+
+        let mut split = RgbaImage::new(4, 2);
+        for x in 0..4 {
+            let c = if x < 2 { [255, 0, 0, 255] } else { [0, 0, 255, 128] };
+            for y in 0..2 {
+                split.put_pixel(x, y, image::Rgba(c));
+            }
+        }
+        let ds2 = downsample_rgba(&split, 2, 1);
+        assert_eq!(ds2.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(ds2.get_pixel(1, 0).0, [0, 0, 255, 128]);
+    }
 }
