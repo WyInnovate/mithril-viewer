@@ -54,6 +54,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.2" date="2026-12-24">
+      <description>
+        <p>Replaced float image downscaling with a streaming row-by-row downscaler, decoded RGB8 in place, skipped oversized images in prefetch before decoding, released large unmodified static images from RAM after GPU upload, moved static rotate/flip transforms to the GPU shader, and avoided extra copies on save.</p>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-20">
       <description>
         <p>Fixed transparency checkerboard rendering, optimized image loading and animation texture uploads, overlapped initial load with EGL startup, added Nix flake support, and refreshed documentation and screenshots.</p>
