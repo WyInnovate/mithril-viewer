@@ -564,7 +564,176 @@ unsafe fn build_program(gl: &glow::Context) -> Result<glow::Program, String> {
 }
 
 // Row-streaming area box downsampler into RGBA8 so >max_tex images avoid imageops::resize's f32 full-frame buffer.
-fn downsample_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
+// Fast path: precomputed area weights, per-pixel 4-channel SIMD, and row-parallel workers.
+struct FastTaps {
+    start: Vec<u32>,
+    w: Vec<[f32; 3]>,
+    span: Vec<f32>,
+}
+
+impl FastTaps {
+    fn new(src: u32, dst: u32) -> Option<Self> {
+        let srcf = src as f32;
+        let scale = srcf / dst as f32;
+        let mut start = Vec::with_capacity(dst as usize);
+        let mut w = Vec::with_capacity(dst as usize);
+        let mut span = Vec::with_capacity(dst as usize);
+        for d in 0..dst {
+            let s0 = d as f32 * scale;
+            let s1 = ((d + 1) as f32 * scale).min(srcf);
+            let i0 = (s0.floor() as u32).min(src - 1);
+            let i1 = (s1.ceil() as u32).clamp(i0 + 1, src);
+            let taps = (i1 - i0) as usize;
+            if taps > 3 {
+                return None;
+            }
+            let mut weights = [0.0f32; 3];
+            for (k, slot) in weights.iter_mut().enumerate().take(taps) {
+                let i = i0 + k as u32;
+                let hi = s1.min((i + 1) as f32);
+                let lo = s0.max(i as f32);
+                *slot = (hi - lo).max(0.0);
+            }
+            start.push(i0);
+            w.push(weights);
+            span.push((s1 - s0).max(f32::EPSILON));
+        }
+        Some(Self { start, w, span })
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn add_row_scalar(row: &[u8], xt: &FastTaps, acc: &mut [f32], wy: f32) {
+    let last_px = row.len() - 4;
+    for dx in 0..xt.start.len() {
+        let p0 = xt.start[dx] as usize * 4;
+        let p1 = (p0 + 4).min(last_px);
+        let p2 = (p0 + 8).min(last_px);
+        let w = xt.w[dx];
+        let mut s0 = row[p0] as f32 * w[0];
+        let mut s1 = row[p0 + 1] as f32 * w[0];
+        let mut s2 = row[p0 + 2] as f32 * w[0];
+        let mut s3 = row[p0 + 3] as f32 * w[0];
+        s0 += row[p1] as f32 * w[1];
+        s1 += row[p1 + 1] as f32 * w[1];
+        s2 += row[p1 + 2] as f32 * w[1];
+        s3 += row[p1 + 3] as f32 * w[1];
+        s0 += row[p2] as f32 * w[2];
+        s1 += row[p2 + 1] as f32 * w[2];
+        s2 += row[p2 + 2] as f32 * w[2];
+        s3 += row[p2 + 3] as f32 * w[2];
+        let o = dx * 4;
+        acc[o] += s0 * wy;
+        acc[o + 1] += s1 * wy;
+        acc[o + 2] += s2 * wy;
+        acc[o + 3] += s3 * wy;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn add_row_sse2(row: &[u8], xt: &FastTaps, acc: &mut [f32], wy: f32) {
+    use std::arch::x86_64::*;
+    let last_px = row.len() - 4;
+    let row_ptr = row.as_ptr();
+    let acc_ptr = acc.as_mut_ptr();
+    // SAFETY: `start` entries are clamped to `src - 1` and `p1`/`p2` are clamped to `last_px`,
+    // so every 4-byte pixel load and 4-float acc access stays inside the row/acc slices.
+    unsafe {
+        let zero = _mm_setzero_si128();
+        let wyv = _mm_set1_ps(wy);
+        for dx in 0..xt.start.len() {
+            let p0 = *xt.start.get_unchecked(dx) as usize * 4;
+            let p1 = (p0 + 4).min(last_px);
+            let p2 = (p0 + 8).min(last_px);
+            let w = *xt.w.get_unchecked(dx);
+            let mut sum = _mm_setzero_ps();
+            for (p, wk) in [(p0, w[0]), (p1, w[1]), (p2, w[2])] {
+                let px = (row_ptr.add(p) as *const i32).read_unaligned();
+                let v = _mm_cvtsi32_si128(px);
+                let lo = _mm_unpacklo_epi8(v, zero);
+                let u32v = _mm_unpacklo_epi16(lo, zero);
+                let f = _mm_cvtepi32_ps(u32v);
+                sum = _mm_add_ps(sum, _mm_mul_ps(f, _mm_set1_ps(wk)));
+            }
+            let ap = acc_ptr.add(dx * 4);
+            let a = _mm_loadu_ps(ap);
+            _mm_storeu_ps(ap, _mm_add_ps(a, _mm_mul_ps(sum, wyv)));
+        }
+    }
+}
+
+#[inline]
+fn add_row(row: &[u8], xt: &FastTaps, acc: &mut [f32], wy: f32) {
+    #[cfg(target_arch = "x86_64")]
+    add_row_sse2(row, xt, acc, wy);
+    #[cfg(not(target_arch = "x86_64"))]
+    add_row_scalar(row, xt, acc, wy);
+}
+
+pub(crate) fn downsample_rgba(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
+    let (sw, sh) = src.dimensions();
+    let dst_w = dst_w.max(1);
+    let dst_h = dst_h.max(1);
+    let (Some(xt), Some(yt)) = (FastTaps::new(sw, dst_w), FastTaps::new(sh, dst_h)) else {
+        return downsample_rgba_generic(src, dst_w, dst_h);
+    };
+
+    let raw = src.as_raw();
+    let row_stride = sw as usize * 4;
+    let width4 = dst_w as usize * 4;
+    let dst_rows = dst_h as usize;
+    let mut out = vec![0u8; width4 * dst_rows];
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(dst_rows)
+        .max(1);
+    let rows_per = dst_rows.div_ceil(threads);
+
+    let process = |base_row: usize, out_chunk: &mut [u8]| {
+        let mut acc = vec![0.0f32; width4];
+        for (i, dst_row) in out_chunk.chunks_exact_mut(width4).enumerate() {
+            let dy = base_row + i;
+            acc.fill(0.0);
+            let ys = yt.start[dy] as usize;
+            let yw = yt.w[dy];
+            for (k, &wy) in yw.iter().enumerate() {
+                if wy == 0.0 {
+                    continue;
+                }
+                let y = (ys + k).min(sh as usize - 1);
+                let row = &raw[y * row_stride..(y + 1) * row_stride];
+                add_row(row, &xt, &mut acc, wy);
+            }
+            let yspan = yt.span[dy];
+            for dx in 0..dst_w as usize {
+                let inv = 1.0 / (xt.span[dx] * yspan);
+                let o = dx * 4;
+                dst_row[o] = (acc[o] * inv).round().clamp(0.0, 255.0) as u8;
+                dst_row[o + 1] = (acc[o + 1] * inv).round().clamp(0.0, 255.0) as u8;
+                dst_row[o + 2] = (acc[o + 2] * inv).round().clamp(0.0, 255.0) as u8;
+                dst_row[o + 3] = (acc[o + 3] * inv).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    };
+
+    if threads == 1 {
+        process(0, &mut out);
+    } else {
+        std::thread::scope(|s| {
+            for (chunk_idx, chunk) in out.chunks_mut(rows_per * width4).enumerate() {
+                let base_row = chunk_idx * rows_per;
+                let p = &process;
+                s.spawn(move || p(base_row, chunk));
+            }
+        });
+    }
+
+    RgbaImage::from_raw(dst_w, dst_h, out).expect("downsample buffer size mismatch")
+}
+
+// Fallback for downscale ratios above 2x (more than 3 taps per axis).
+fn downsample_rgba_generic(src: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
     let (sw, sh) = src.dimensions();
     let dst_w = dst_w.max(1);
     let dst_h = dst_h.max(1);
@@ -654,5 +823,18 @@ mod tests {
         let ds2 = downsample_rgba(&split, 2, 1);
         assert_eq!(ds2.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(ds2.get_pixel(1, 0).0, [0, 0, 255, 128]);
+    }
+
+    #[test]
+    fn test_downsample_rgba_fast_matches_generic() {
+        let mut img = RgbaImage::new(97, 131);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgba([(x * 7) as u8, (y * 13) as u8, (x ^ y) as u8, 255 - x as u8]);
+        }
+        for (w, h) in [(60, 80), (33, 47), (97, 131), (4, 3)] {
+            let fast = downsample_rgba(&img, w, h);
+            let generic = downsample_rgba_generic(&img, w, h);
+            assert_eq!(fast.as_raw(), generic.as_raw(), "mismatch at {w}x{h}");
+        }
     }
 }
