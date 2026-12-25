@@ -22,9 +22,13 @@ mod wayland_gestures;
 
 use std::{
     borrow::Cow,
-    f32::consts::FRAC_PI_2,
+    f32::consts::{FRAC_PI_2, TAU},
     path::PathBuf,
     rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -140,6 +144,7 @@ enum UserEvent {
     Picked(Option<PathBuf>),
     PickedFolder(Option<PathBuf>),
     Prefetched(u64, PathBuf, Box<loader::Loaded>),
+    Opened(u64, Result<Box<PreparedLoad>, String>),
     Wallpaper(Result<bool, String>),
     WaylandGesture(GestureEvent),
 }
@@ -310,13 +315,82 @@ struct App {
     click_tracker: ClickTracker,
     gesture_rotation: f32,
     wayland_gestures: Option<WaylandGestures>,
+    pending_load: Option<PendingLoad>,
+    load_seq: Arc<AtomicU64>,
+    load_lock: Arc<Mutex<()>>,
+    spinner_phase: f32,
     startup_load: Option<std::thread::JoinHandle<StartupLoad>>,
 }
 
 struct StartupLoad {
-    path: PathBuf,
     loaded: Result<(loader::Loaded, Info), String>,
     siblings: (Vec<PathBuf>, usize),
+}
+
+struct PreparedLoad {
+    loaded: loader::Loaded,
+    texture: Option<RgbaImage>,
+    info: Info,
+    siblings: Option<(Vec<PathBuf>, usize)>,
+}
+
+#[derive(Clone, Copy)]
+enum LoadMode {
+    Startup,
+    Open { rescan: bool },
+    Navigate {
+        target_index: usize,
+        delta: isize,
+        remaining: usize,
+    },
+    AfterDelete,
+}
+
+struct PendingLoad {
+    gen_id: u64,
+    path: PathBuf,
+    mode: LoadMode,
+}
+
+fn prepare_texture(img: &RgbaImage, max_tex: u32) -> Option<RgbaImage> {
+    let (w, h) = img.dimensions();
+    if w.max(h) <= max_tex {
+        return None;
+    }
+    let k = max_tex as f32 / w.max(h) as f32;
+    Some(gpu::downsample_rgba(
+        img,
+        ((w as f32 * k) as u32).max(1),
+        ((h as f32 * k) as u32).max(1),
+    ))
+}
+
+fn prepare_load(
+    path: &std::path::Path,
+    max_tex: u32,
+    seq: &AtomicU64,
+    gen_id: u64,
+) -> Option<Result<PreparedLoad, String>> {
+    let loaded = match loader::load(path) {
+        Ok(l) => l,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    if seq.load(Ordering::Relaxed) != gen_id {
+        return None;
+    }
+    let dims = loaded.image.dimensions();
+    let info = Info::gather(path, dims, loaded.format, loaded.has_alpha);
+    let texture = if loaded.anim.is_none() {
+        prepare_texture(&loaded.image, max_tex)
+    } else {
+        None
+    };
+    Some(Ok(PreparedLoad {
+        loaded,
+        texture,
+        info,
+        siblings: None,
+    }))
 }
 
 impl App {
@@ -371,6 +445,10 @@ impl App {
             click_tracker: ClickTracker::new(),
             gesture_rotation: 0.0,
             wayland_gestures: None,
+            pending_load: None,
+            load_seq: Arc::new(AtomicU64::new(0)),
+            load_lock: Arc::new(Mutex::new(())),
+            spinner_phase: 0.0,
             startup_load: None,
             clipboard: None,
             exit_requested: false,
@@ -540,59 +618,222 @@ impl App {
         self.prefetcher.request(targets);
     }
 
-    fn open_path(&mut self, path: PathBuf) -> bool {
-        let loaded = self
-            .prefetcher
-            .take(&path)
-            .map_or_else(|| loader::load(&path), Ok);
-        match loaded {
-            Ok(l) => {
-                let dims = l.image.dimensions();
-                if let Some(gpu) = &mut self.gpu {
-                    if l.anim.is_some() {
-                        gpu.set_anim_frame(&l.image);
-                    } else {
-                        gpu.set_image(&l.image);
-                    }
-                }
-                self.src = Some(Source {
-                    dims,
-                    format: l.format,
-                    has_alpha: l.has_alpha,
-                });
-                self.info = Some(Info::gather(&path, dims, l.format, l.has_alpha));
-                let title = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "Mithril".into());
-                if let Some(window) = &self.window {
-                    window.set_title(&title);
-                }
-                self.image = Some(l.image);
-                self.anim = l.anim;
-                self.path = Some(path);
-                self.modified = false;
-                self.rotation = 0;
-                self.flipped = false;
-                self.cropped = false;
-                if self.gpu.is_some() {
-                    self.maybe_release_image();
-                }
-                self.drag_hide = Fade::new(0.0);
-                self.dragging = false;
-                self.click_tracker.clear();
-                self.view = View::new(self.config.fit_to_window);
-                self.angle = Fade::new(0.0);
-                self.appear = Fade { v: 0.0, to: 1.0 };
-                self.header_dirty = true;
-                self.sidebar_dirty = true;
-                self.redraw();
-                true
+    fn install_loaded(
+        &mut self,
+        path: PathBuf,
+        loaded: loader::Loaded,
+        info: Info,
+        texture: Option<RgbaImage>,
+        mode: LoadMode,
+        siblings: Option<(Vec<PathBuf>, usize)>,
+    ) {
+        let dims = loaded.image.dimensions();
+        if let Some(gpu) = &mut self.gpu {
+            if loaded.anim.is_some() {
+                gpu.set_anim_frame(&loaded.image);
+            } else {
+                gpu.set_image_prepared(&loaded.image, texture.as_ref());
             }
-            Err(e) => {
-                eprintln!("mithril: {}: {e}", path.display());
-                self.show_toast(format!("{}: {e}", tr("toast.open_failed")));
-                false
+        }
+        self.src = Some(Source {
+            dims,
+            format: loaded.format,
+            has_alpha: loaded.has_alpha,
+        });
+        self.info = Some(info);
+        let title = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Mithril".into());
+        if let Some(window) = &self.window {
+            window.set_title(&title);
+        }
+        self.image = Some(loaded.image);
+        self.anim = loaded.anim;
+        self.path = Some(path);
+        self.modified = false;
+        self.rotation = 0;
+        self.flipped = false;
+        self.cropped = false;
+        if self.gpu.is_some() {
+            self.maybe_release_image();
+        }
+        self.drag_hide = Fade::new(0.0);
+        self.dragging = false;
+        self.click_tracker.clear();
+        self.view = View::new(self.config.fit_to_window);
+        self.angle = Fade::new(0.0);
+        self.appear = Fade { v: 0.0, to: 1.0 };
+        self.header_dirty = true;
+        self.sidebar_dirty = true;
+        match mode {
+            LoadMode::Startup => {
+                if let Some((list, index)) = siblings {
+                    self.siblings = list;
+                    self.index = index;
+                    self.prefetch_neighbors();
+                } else {
+                    self.rescan();
+                }
+            }
+            LoadMode::Open { rescan: true } => self.rescan(),
+            LoadMode::Open { rescan: false } => {}
+            LoadMode::Navigate {
+                target_index, delta, ..
+            } => {
+                self.index = target_index;
+                self.nav_dir = delta;
+                self.last_nav = Some(Instant::now());
+                self.prefetch_neighbors();
+            }
+            LoadMode::AfterDelete => self.prefetch_neighbors(),
+        }
+        self.redraw();
+    }
+
+    fn start_load(&mut self, path: PathBuf, mode: LoadMode) {
+        let gen_id = self.load_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.pending_load = None;
+        if let Some(loaded) = self.prefetcher.take(&path) {
+            let dims = loaded.image.dimensions();
+            let info = Info::gather(&path, dims, loaded.format, loaded.has_alpha);
+            let max_tex = self.gpu.as_ref().map_or(16_384, Gpu::max_texture_size);
+            let texture = if loaded.anim.is_none() {
+                prepare_texture(&loaded.image, max_tex)
+            } else {
+                None
+            };
+            self.install_loaded(path, loaded, info, texture, mode, None);
+            return;
+        }
+        self.pending_load = Some(PendingLoad {
+            gen_id,
+            path: path.clone(),
+            mode,
+        });
+        let max_tex = self.gpu.as_ref().map_or(16_384, Gpu::max_texture_size);
+        let proxy = self.proxy.clone();
+        let seq = Arc::clone(&self.load_seq);
+        let lock = Arc::clone(&self.load_lock);
+        std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if seq.load(Ordering::Relaxed) != gen_id {
+                return;
+            }
+            let Some(result) = prepare_load(&path, max_tex, &seq, gen_id) else {
+                return;
+            };
+            if seq.load(Ordering::Relaxed) != gen_id {
+                return;
+            }
+            let _ = proxy.send_event(UserEvent::Opened(gen_id, result.map(Box::new)));
+        });
+        self.redraw();
+    }
+
+    /// Take over the decode thread started in `main()` before the event loop, so the initial
+    /// load keeps overlapping with font/EGL init while the UI stays responsive with a spinner.
+    fn adopt_startup_load(&mut self, handle: std::thread::JoinHandle<StartupLoad>) {
+        let gen_id = self.load_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.pending_load = Some(PendingLoad {
+            gen_id,
+            path: self.path.clone().unwrap_or_default(),
+            mode: LoadMode::Startup,
+        });
+        let max_tex = self.gpu.as_ref().map_or(16_384, Gpu::max_texture_size);
+        let proxy = self.proxy.clone();
+        let seq = Arc::clone(&self.load_seq);
+        let lock = Arc::clone(&self.load_lock);
+        std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let Ok(res) = handle.join() else {
+                return;
+            };
+            if seq.load(Ordering::Relaxed) != gen_id {
+                return;
+            }
+            let result = match res.loaded {
+                Ok((loaded, info)) => {
+                    let texture = if loaded.anim.is_none() {
+                        prepare_texture(&loaded.image, max_tex)
+                    } else {
+                        None
+                    };
+                    Ok(Box::new(PreparedLoad {
+                        loaded,
+                        texture,
+                        info,
+                        siblings: Some(res.siblings),
+                    }))
+                }
+                Err(e) => Err(e),
+            };
+            if seq.load(Ordering::Relaxed) != gen_id {
+                return;
+            }
+            let _ = proxy.send_event(UserEvent::Opened(gen_id, result));
+        });
+        self.redraw();
+    }
+
+    fn handle_load_result(&mut self, gen_id: u64, result: Result<Box<PreparedLoad>, String>) {
+        if self.pending_load.as_ref().is_none_or(|p| p.gen_id != gen_id) {
+            return;
+        }
+        let Some(pending) = self.pending_load.take() else {
+            return;
+        };
+        match result {
+            Ok(prep) => {
+                let PreparedLoad {
+                    loaded,
+                    texture,
+                    info,
+                    siblings,
+                } = *prep;
+                self.install_loaded(pending.path, loaded, info, texture, pending.mode, siblings);
+            }
+            Err(e) => self.load_failed(pending, e),
+        }
+        self.redraw();
+    }
+
+    fn load_failed(&mut self, pending: PendingLoad, err: String) {
+        eprintln!("mithril: {}: {err}", pending.path.display());
+        self.show_toast(format!("{}: {err}", tr("toast.open_failed")));
+        match pending.mode {
+            LoadMode::Startup => {
+                self.path = None;
+                if let Some(window) = &self.window {
+                    window.set_title("Mithril");
+                }
+            }
+            LoadMode::Open { .. } => {}
+            LoadMode::Navigate {
+                target_index,
+                delta,
+                remaining,
+            } => {
+                if remaining > 1 && self.siblings.len() > 1 {
+                    let n = self.siblings.len() as isize;
+                    let next = (target_index as isize + delta).rem_euclid(n) as usize;
+                    let path = self.siblings[next].clone();
+                    self.start_load(
+                        path,
+                        LoadMode::Navigate {
+                            target_index: next,
+                            delta,
+                            remaining: remaining - 1,
+                        },
+                    );
+                }
+            }
+            LoadMode::AfterDelete => {
+                if let Some(pos) = self.siblings.iter().position(|p| p == &pending.path) {
+                    self.siblings.remove(pos);
+                    self.index = pos.min(self.siblings.len().saturating_sub(1));
+                }
+                self.after_delete_try();
             }
         }
     }
@@ -654,14 +895,7 @@ impl App {
             return;
         }
         self.close_menu();
-        if self.open_path(first) {
-            self.rescan();
-            if self.index != 0
-                && let Some(p) = self.siblings.first().cloned()
-                    && self.open_path(p) {
-                        self.index = 0;
-                    }
-        }
+        self.start_load(first, LoadMode::Open { rescan: true });
     }
 
     fn open_external(&mut self, path: PathBuf) {
@@ -674,9 +908,7 @@ impl App {
             return;
         }
         self.close_menu();
-        if self.open_path(path) {
-            self.rescan();
-        }
+        self.start_load(path, LoadMode::Open { rescan: true });
     }
 
     fn navigate(&mut self, delta: isize) {
@@ -690,18 +922,17 @@ impl App {
         }
         self.close_menu();
         self.nav_dir = delta;
-        let n = self.siblings.len() as isize;
-        let mut i = self.index as isize;
-        for _ in 1..n {
-            i = (i + delta).rem_euclid(n);
-            let path = self.siblings[i as usize].clone();
-            if self.open_path(path) {
-                self.index = i as usize;
-                self.last_nav = Some(Instant::now());
-                self.prefetch_neighbors();
-                return;
-            }
-        }
+        let n = self.siblings.len();
+        let target = ((self.index as isize + delta).rem_euclid(n as isize)) as usize;
+        let path = self.siblings[target].clone();
+        self.start_load(
+            path,
+            LoadMode::Navigate {
+                target_index: target,
+                delta,
+                remaining: n - 1,
+            },
+        );
     }
 
     fn nav_key(&mut self, delta: isize, repeat: bool) {
@@ -720,18 +951,19 @@ impl App {
             let removed = self.siblings.remove(self.index);
             self.prefetcher.invalidate(&removed);
         }
-        while !self.siblings.is_empty() {
-            let i = self.index.min(self.siblings.len() - 1);
-            let path = self.siblings[i].clone();
-            if self.open_path(path) {
-                self.index = i;
-                self.prefetch_neighbors();
-                return;
-            }
-            self.siblings.remove(i);
+        self.after_delete_try();
+    }
+
+    fn after_delete_try(&mut self) {
+        if self.siblings.is_empty() {
+            self.prefetcher.clear();
+            self.exit_requested = true;
+            return;
         }
-        self.prefetcher.clear();
-        self.exit_requested = true;
+        let i = self.index.min(self.siblings.len() - 1);
+        self.index = i;
+        let path = self.siblings[i].clone();
+        self.start_load(path, LoadMode::AfterDelete);
     }
 
     fn open_folder(&self) {
@@ -1493,9 +1725,7 @@ impl App {
             After::Open(path) => {
                 self.close_dialog();
                 self.modified = false;
-                if self.open_path(path) {
-                    self.rescan();
-                }
+                self.start_load(path, LoadMode::Open { rescan: true });
             }
         }
     }
@@ -1782,6 +2012,10 @@ impl App {
         };
         self.last_frame = now;
         let mut busy = false;
+        if self.pending_load.is_some() {
+            self.spinner_phase = (self.spinner_phase + dt * 4.2) % TAU;
+            busy = true;
+        }
 
         if self.side.step(dt, 16.0) {
             busy = true;
@@ -2092,7 +2326,7 @@ impl App {
 
         let mut empty_upload = None;
         let mut empty_pos = None;
-        if !self.has_image() {
+        if !self.has_image() && self.pending_load.is_none() {
             let sc = lay.scale;
             let (cx, y0) = lay.start_origin();
             let (ew, eh) = ((START_W * sc).round() as u32, (START_H * sc).round() as u32);
@@ -2134,6 +2368,33 @@ impl App {
             }
         }
 
+        let mut loading_buf = None;
+        if self.pending_load.is_some() {
+            let s = lay.scale;
+            let d = (44.0 * s).round().max(22.0);
+            let pad = (SHADOW_PAD * s).round();
+            let (bw, bh) = ((d + 2.0 * pad) as u32, (d + 2.0 * pad) as u32);
+            let mut lb = vec![0u32; (bw * bh) as usize];
+            {
+                let mut cv = Canvas {
+                    px: &mut lb,
+                    w: bw,
+                    h: bh,
+                    ox: 0,
+                    oy: 0,
+                    clip: None,
+                };
+                surface(&mut cv, pad, pad, d, d, d / 2.0, s);
+                let t = theme::current();
+                let (cx, cy) = (pad + d / 2.0, pad + d / 2.0);
+                let r = d * 0.28;
+                let th = (3.2 * s).max(1.5);
+                cv.ring_alpha(cx, cy, r, th, t.dim, 0.22);
+                cv.arc(cx, cy, r, th, self.spinner_phase, 4.7, t.accent, 1.0);
+            }
+            loading_buf = Some((lb, bw, bh));
+        }
+
         let draw_dims = self.raw_image_dims();
         let base_rot = if self.anim.is_none() {
             self.rotation as f32 * FRAC_PI_2
@@ -2166,6 +2427,9 @@ impl App {
         }
         if let Some((eb, ew, eh)) = &empty_upload {
             gpu.set_overlay(gpu::EMPTY, eb, *ew, *eh);
+        }
+        if let Some((lb, bw, bh)) = &loading_buf {
+            gpu.set_overlay(gpu::LOADING, lb, *bw, *bh);
         }
         if let Some((rb, rw, rh)) = &ratio_upload {
             gpu.set_overlay(gpu::RATIOS, rb, *rw, *rh);
@@ -2268,6 +2532,12 @@ impl App {
                     + ((1.0 - t.appear.v) * 8.0 * lay.scale) as i32;
                 gpu.draw_overlay(gpu::TOAST, x, y, t.appear.v);
             }
+        if self.pending_load.is_some()
+            && let Some((bw, bh)) = gpu.overlay_size(gpu::LOADING) {
+                let x = vx + (vw as i32 - bw) / 2;
+                let y = vy + (vh as i32 - bh) / 2;
+                gpu.draw_overlay(gpu::LOADING, x, y, 1.0);
+            }
         if let Some(d) = &self.dialog {
             gpu.draw_overlay_scaled(gpu::BLACK, (0.0, 0.0, w as f32, h as f32), 0.5);
             let (dx, dy) = d.origin(lay.win);
@@ -2319,40 +2589,6 @@ impl ApplicationHandler<UserEvent> for App {
                 gpu.set_overlay(gpu::BG, &theme::bg_texture(), 1, 1);
                 gpu.set_overlay(gpu::BLACK, &[0xff00_0000], 1, 1);
                 gpu.set_overlay(gpu::WHITE, &[0xffff_ffff], 1, 1);
-                if let Some(handle) = self.startup_load.take()
-                    && let Ok(res) = handle.join()
-                {
-                    match res.loaded {
-                        Ok((l, info)) => {
-                            let dims = l.image.dimensions();
-                            self.src = Some(Source {
-                                dims,
-                                format: l.format,
-                                has_alpha: l.has_alpha,
-                            });
-                            self.info = Some(info);
-                            self.image = Some(l.image);
-                            self.anim = l.anim;
-                            self.path = Some(res.path);
-                            self.siblings = res.siblings.0;
-                            self.index = res.siblings.1;
-                            self.prefetch_neighbors();
-                        }
-                        Err(e) => {
-                            eprintln!("mithril: {}: {e}", res.path.display());
-                            self.path = None;
-                            window.set_title("Mithril");
-                        }
-                    }
-                }
-                if let Some(img) = &self.image {
-                    if self.anim.is_some() {
-                        gpu.set_anim_frame(img);
-                    } else {
-                        gpu.set_image(img);
-                    }
-                }
-                self.maybe_release_image();
                 self.wayland_gestures = wayland_gestures::start(
                     &window,
                     self.proxy.clone(),
@@ -2361,6 +2597,9 @@ impl ApplicationHandler<UserEvent> for App {
                 window.request_redraw();
                 self.window = Some(window);
                 self.gpu = Some(gpu);
+                if let Some(handle) = self.startup_load.take() {
+                    self.adopt_startup_load(handle);
+                }
             }
             Err(e) => {
                 eprintln!("mithril: failed to launch OpenGL: {e}");
@@ -2403,6 +2642,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Prefetched(job_gen, path, loaded) => {
                 self.prefetcher.insert(job_gen, path, *loaded);
             }
+            UserEvent::Opened(gen_id, result) => self.handle_load_result(gen_id, result),
             UserEvent::Wallpaper(res) => match res {
                 Ok(true) => self.show_toast(tr("toast.wallpaper_set").to_string()),
                 Ok(false) => {}
@@ -2427,16 +2667,24 @@ impl ApplicationHandler<UserEvent> for App {
             el.exit();
             return;
         }
-        let Some(anim) = self.anim.as_mut() else {
-            el.set_control_flow(ControlFlow::Wait);
-            return;
-        };
-        let changed = anim.tick(Instant::now());
-        let next = anim.next_at();
-        if changed {
-            self.redraw();
+        let now = Instant::now();
+        let mut next = None;
+        if let Some(anim) = self.anim.as_mut() {
+            let changed = anim.tick(now);
+            next = Some(anim.next_at());
+            if changed {
+                self.redraw();
+            }
         }
-        el.set_control_flow(ControlFlow::WaitUntil(next));
+        if self.pending_load.is_some() {
+            self.redraw();
+            let spin_next = now + Duration::from_millis(16);
+            next = Some(next.map_or(spin_next, |n| n.min(spin_next)));
+        }
+        match next {
+            Some(t) => el.set_control_flow(ControlFlow::WaitUntil(t)),
+            None => el.set_control_flow(ControlFlow::Wait),
+        }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -3107,11 +3355,7 @@ fn main() {
             } else {
                 (Vec::new(), 0)
             };
-            StartupLoad {
-                path,
-                loaded,
-                siblings,
-            }
+            StartupLoad { loaded, siblings }
         })
     });
 
@@ -3152,6 +3396,15 @@ mod tests {
             assert_eq!(loaded.image.dimensions(), (8, 8));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_prepare_texture_downscales_to_max_tex() {
+        let small = RgbaImage::new(64, 32);
+        assert!(prepare_texture(&small, 64).is_none());
+        let big = RgbaImage::new(200, 100);
+        let tex = prepare_texture(&big, 128).expect("downscaled");
+        assert_eq!(tex.dimensions(), (128, 64));
     }
 
     #[test]
