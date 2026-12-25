@@ -103,6 +103,47 @@ impl Canvas<'_> {
         });
     }
 
+    pub fn ring_alpha(&mut self, cx: f32, cy: f32, r: f32, t: f32, c: Rgb, a: f32) {
+        let o = r + t + 1.0;
+        self.shape(cx - o, cy - o, cx + o, cy + o, c, |x, y| {
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            (t / 2.0 + 0.5 - (d - r).abs()).clamp(0.0, 1.0) * a
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn arc(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        r: f32,
+        t: f32,
+        start: f32,
+        sweep: f32,
+        c: Rgb,
+        a: f32,
+    ) {
+        use std::f32::consts::TAU;
+        let o = r + t + 1.0;
+        let sweep = sweep.max(0.001);
+        self.shape(cx - o, cy - o, cx + o, cy + o, c, |x, y| {
+            let dx = x - cx;
+            let dy = y - cy;
+            let d = (dx * dx + dy * dy).sqrt();
+            let ring = (t / 2.0 + 0.5 - (d - r).abs()).clamp(0.0, 1.0);
+            if ring <= 0.0 {
+                return 0.0;
+            }
+            let ang = (dy.atan2(dx) - start).rem_euclid(TAU);
+            let frac = ang / sweep;
+            if frac >= 1.0 {
+                return 0.0;
+            }
+            let tail = (1.0 - frac).powf(1.6);
+            ring * tail * a
+        });
+    }
+
     pub fn line(&mut self, ax: f32, ay: f32, bx: f32, by: f32, t: f32, c: Rgb) {
         let (dx, dy) = (bx - ax, by - ay);
         let len2 = (dx * dx + dy * dy).max(1e-6);

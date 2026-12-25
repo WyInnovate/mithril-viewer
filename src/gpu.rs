@@ -29,7 +29,8 @@ pub const BAR: usize = 7;
 pub const DIALOG: usize = 8;
 pub const EMPTY: usize = 9;
 pub const RATIOS: usize = 10;
-const OVERLAYS: usize = 11;
+pub const LOADING: usize = 11;
+const OVERLAYS: usize = 12;
 
 const VERT: &str = r#"#version 300 es
 uniform vec4 u_rect;
@@ -293,8 +294,30 @@ impl Gpu {
         }
     }
 
+    pub fn max_texture_size(&self) -> u32 {
+        self.max_tex
+    }
+
     pub fn set_image(&mut self, img: &RgbaImage) {
         self.upload_image(img, true);
+    }
+
+    /// Upload a static image whose texture-size downscale (if any) was already prepared off the UI thread.
+    pub fn set_image_prepared(&mut self, img: &RgbaImage, prepared: Option<&RgbaImage>) {
+        if let Some(p) = prepared {
+            unsafe {
+                upload(
+                    &self.gl,
+                    &mut self.image,
+                    p.width() as i32,
+                    p.height() as i32,
+                    p.as_raw(),
+                    true,
+                );
+            }
+        } else {
+            self.set_image(img);
+        }
     }
 
     pub fn set_anim_frame(&mut self, img: &RgbaImage) {
