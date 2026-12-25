@@ -54,6 +54,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.3" date="2026-12-25">
+      <description>
+        <p>Sped up large-image downscaling with precomputed weights, SSE2 row kernel, and multithreading, and moved image loading and downscaling off the UI thread with a rotating loading spinner.</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-24">
       <description>
         <p>Replaced float image downscaling with a streaming row-by-row downscaler, decoded RGB8 in place, skipped oversized images in prefetch before decoding, released large unmodified static images from RAM after GPU upload, moved static rotate/flip transforms to the GPU shader, and avoided extra copies on save.</p>
