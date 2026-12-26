@@ -12,6 +12,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("de", include_str!("../lang/de.txt")),
     ("fr", include_str!("../lang/fr.txt")),
     ("es", include_str!("../lang/es.txt")),
+    ("zh", include_str!("../lang/zh.txt")),
 ];
 
 type Table = HashMap<&'static str, &'static str>;
@@ -85,7 +86,7 @@ mod tests {
 
     #[test]
     fn test_all_languages_loaded() {
-        assert_eq!(available().len(), 6);
+        assert_eq!(available().len(), 7);
         for (code, _) in available() {
             let t = table(code).expect("failed to load table");
             assert!(t.contains_key("lang.name"));
