@@ -108,5 +108,3 @@ sudo gtk-update-icon-cache -f /usr/local/share/icons/hicolor 2>/dev/null || true
 
 MIT 许可证 —— 见 [`LICENSE`](LICENSE)。
 内置的 [Inter](https://rsms.me/inter/) 字体：SIL OFL 1.1 —— 见 [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt)。
-
-由 [pzwt4cc](https://github.com/pzwt4cc) 开发与维护，使用 AI 辅助工具。

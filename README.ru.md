@@ -108,5 +108,3 @@ sudo gtk-update-icon-cache -f /usr/local/share/icons/hicolor 2>/dev/null || true
 
 MIT — см. [`LICENSE`](LICENSE).
 Встроенный шрифт [Inter](https://rsms.me/inter/): SIL OFL 1.1 — см. [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt).
-
-Разработка и поддержка — [pzwt4cc](https://github.com/pzwt4cc) с использованием ИИ-инструментов.

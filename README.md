@@ -108,5 +108,3 @@ Right-click for the context menu, or click `⋯` in the top-right corner for set
 
 MIT License — see [`LICENSE`](LICENSE).
 Bundled [Inter](https://rsms.me/inter/) font: SIL OFL 1.1 — see [`assets/fonts/OFL.txt`](assets/fonts/OFL.txt).
-
-Developed and maintained by [pzwt4cc](https://github.com/pzwt4cc) with AI-assisted tooling.
