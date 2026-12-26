@@ -346,10 +346,13 @@ enum LoadMode {
     AfterDelete,
 }
 
+const SPINNER_DELAY: Duration = Duration::from_millis(150);
+
 struct PendingLoad {
     gen_id: u64,
     path: PathBuf,
     mode: LoadMode,
+    started_at: Instant,
 }
 
 fn prepare_texture(img: &RgbaImage, max_tex: u32) -> Option<RgbaImage> {
@@ -710,6 +713,7 @@ impl App {
             gen_id,
             path: path.clone(),
             mode,
+            started_at: Instant::now(),
         });
         let max_tex = self.gpu.as_ref().map_or(16_384, Gpu::max_texture_size);
         let proxy = self.proxy.clone();
@@ -739,6 +743,7 @@ impl App {
             gen_id,
             path: self.path.clone().unwrap_or_default(),
             mode: LoadMode::Startup,
+            started_at: Instant::now(),
         });
         let max_tex = self.gpu.as_ref().map_or(16_384, Gpu::max_texture_size);
         let proxy = self.proxy.clone();
@@ -747,6 +752,12 @@ impl App {
         std::thread::spawn(move || {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             let Ok(res) = handle.join() else {
+                if seq.load(Ordering::Relaxed) == gen_id {
+                    let _ = proxy.send_event(UserEvent::Opened(
+                        gen_id,
+                        Err("startup load thread panicked".into()),
+                    ));
+                }
                 return;
             };
             if seq.load(Ordering::Relaxed) != gen_id {
@@ -774,6 +785,12 @@ impl App {
             let _ = proxy.send_event(UserEvent::Opened(gen_id, result));
         });
         self.redraw();
+    }
+
+    fn spinner_visible(&self, now: Instant) -> bool {
+        self.pending_load
+            .as_ref()
+            .is_some_and(|p| now.duration_since(p.started_at) >= SPINNER_DELAY)
     }
 
     fn handle_load_result(&mut self, gen_id: u64, result: Result<Box<PreparedLoad>, String>) {
@@ -923,7 +940,11 @@ impl App {
         self.close_menu();
         self.nav_dir = delta;
         let n = self.siblings.len();
-        let target = ((self.index as isize + delta).rem_euclid(n as isize)) as usize;
+        let base_index = match self.pending_load.as_ref().map(|p| p.mode) {
+            Some(LoadMode::Navigate { target_index, .. }) => target_index,
+            _ => self.index,
+        };
+        let target = ((base_index as isize + delta).rem_euclid(n as isize)) as usize;
         let path = self.siblings[target].clone();
         self.start_load(
             path,
@@ -2012,7 +2033,8 @@ impl App {
         };
         self.last_frame = now;
         let mut busy = false;
-        if self.pending_load.is_some() {
+        let show_spinner = self.spinner_visible(now);
+        if show_spinner {
             self.spinner_phase = (self.spinner_phase + dt * 4.2) % TAU;
             busy = true;
         }
@@ -2369,7 +2391,7 @@ impl App {
         }
 
         let mut loading_buf = None;
-        if self.pending_load.is_some() {
+        if show_spinner {
             let s = lay.scale;
             let d = (38.0 * s).round().max(22.0);
             let pad = 1.0;
@@ -2542,7 +2564,7 @@ impl App {
                     + ((1.0 - t.appear.v) * 8.0 * lay.scale) as i32;
                 gpu.draw_overlay(gpu::TOAST, x, y, t.appear.v);
             }
-        if self.pending_load.is_some()
+        if show_spinner
             && let Some((bw, bh)) = gpu.overlay_size(gpu::LOADING) {
                 let x = vx + (vw as i32 - bw) / 2;
                 let y = vy + (vh as i32 - bh) / 2;
@@ -2686,9 +2708,14 @@ impl ApplicationHandler<UserEvent> for App {
                 self.redraw();
             }
         }
-        if self.pending_load.is_some() {
-            self.redraw();
-            let spin_next = now + Duration::from_millis(16);
+        if let Some(pending) = &self.pending_load {
+            let show_at = pending.started_at + SPINNER_DELAY;
+            let spin_next = if now >= show_at {
+                self.redraw();
+                now + Duration::from_millis(16)
+            } else {
+                show_at
+            };
             next = Some(next.map_or(spin_next, |n| n.min(spin_next)));
         }
         match next {
@@ -3328,7 +3355,7 @@ fn write_image(
     if fmt == ImageFormat::Jpeg {
         let raw = img.as_raw();
         let mut rgb = Vec::with_capacity((img.width() * img.height()) as usize * 3);
-        for px in raw.chunks_exact(4) {
+        for px in raw.as_chunks::<4>().0 {
             rgb.extend_from_slice(&px[..3]);
         }
         let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(w, 92);

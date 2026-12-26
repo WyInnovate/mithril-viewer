@@ -410,6 +410,7 @@ impl Gpu {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_image(
         &self,
         rect: (f32, f32, f32, f32),
