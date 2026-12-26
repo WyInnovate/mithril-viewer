@@ -43,6 +43,18 @@ chmod +x Mithril-Viewer-*.AppImage
 ./Mithril-Viewer-*.AppImage
 ```
 
+### Arch Linux (`makepkg`)
+
+Build and install the package locally from [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) (requires `base-devel`):
+
+```sh
+git clone https://github.com/pzwt4cc/mithril-viewer.git
+cd mithril-viewer/packaging/arch
+makepkg -si
+```
+
+The package is named `mithril-viewer-git` and builds from the latest Git source.
+
 ### Void Linux (`xbps-src`)
 
 Template and instructions (`glibc` / `musl`): [`packaging/void/README.md`](packaging/void/README.md).
