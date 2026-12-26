@@ -28,7 +28,7 @@ fn table(code: &str) -> Option<Table> {
 }
 
 fn detect() -> Option<String> {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+    for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(v) = std::env::var(var) {
             let code = v
                 .split(['_', '.', '@', ':'])
