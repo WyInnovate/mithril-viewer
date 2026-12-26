@@ -1,0 +1,61 @@
+# Maintainer: pzwt4cc
+pkgname=mithril-viewer-bin
+_pkgname=mithril-viewer
+_appid=io.github.pzwt4cc.mithril-viewer
+pkgver=0.2.3
+pkgrel=1
+pkgdesc='Fast, minimal GPU-accelerated image viewer (prebuilt binary)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/pzwt4cc/mithril-viewer'
+license=('MIT' 'OFL-1.1')
+depends=(
+  'dav1d'
+  'fontconfig'
+  'gcc-libs'
+  'glibc'
+  'hicolor-icon-theme'
+  'libglvnd'
+  'libx11'
+  'libxkbcommon'
+  'wayland'
+)
+optdepends=(
+  'cups: printing support'
+  'feh: set wallpaper on X11 window managers'
+  'hyprpaper: set wallpaper on Hyprland'
+  'swaybg: set wallpaper on wlroots compositors'
+  'swww: set wallpaper on Wayland compositors'
+  'xdg-desktop-portal: file chooser for the Open and Save dialogs'
+  'xdg-utils: open the containing folder'
+)
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+options=('!strip' '!debug')
+source_x86_64=("${_pkgname}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("${_pkgname}-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/${_pkgname}-${pkgver}-linux-aarch64.tar.gz")
+sha256sums_x86_64=('3d3033ee67ac396a23af01f204ba8b502eb902c8b31a07d4acd98be5211b1902')
+sha256sums_aarch64=('9b7012a15c47b89f1482e0d29dfeda2629a9a81010a3b32c5b6c81a2ce664b0f')
+
+package() {
+  local dir="${_pkgname}-${pkgver}-linux-${CARCH}"
+
+  install -Dm755 "$dir/bin/$_pkgname" "$pkgdir/usr/bin/$_pkgname"
+
+  install -Dm644 "$dir/share/applications/${_appid}.desktop" \
+    "$pkgdir/usr/share/applications/${_appid}.desktop"
+  install -Dm644 "$dir/share/metainfo/${_appid}.metainfo.xml" \
+    "$pkgdir/usr/share/metainfo/${_appid}.metainfo.xml"
+
+  install -Dm644 "$dir/share/icons/hicolor/scalable/apps/${_appid}.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/${_appid}.svg"
+  for size in 16 24 32 48 64 128 256 512; do
+    install -Dm644 "$dir/share/icons/hicolor/${size}x${size}/apps/${_appid}.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/${_appid}.png"
+  done
+
+  install -Dm644 "$dir/share/licenses/$_pkgname/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # Bundled Inter font license (SIL Open Font License 1.1)
+  install -Dm644 "$dir/share/licenses/$_pkgname/OFL.txt" \
+    "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}

@@ -45,15 +45,14 @@ chmod +x Mithril-Viewer-*.AppImage
 
 ### Arch Linux（`makepkg`）
 
-使用 [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) 在本地构建并安装（需要 `base-devel`）：
+使用 `makepkg` 本地安装（需要 `base-devel`）：
 
 ```sh
 git clone https://github.com/pzwt4cc/mithril-viewer.git
-cd mithril-viewer/packaging/arch
+cd mithril-viewer/packaging/arch-bin   # 预编译版本（mithril-viewer-bin）
+# 或：cd mithril-viewer/packaging/arch # 最新 Git 源码（mithril-viewer-git）
 makepkg -si
 ```
-
-软件包名为 `mithril-viewer-git`，构建时会拉取最新的 Git 源码。
 
 ### Void Linux（`xbps-src`）
 
