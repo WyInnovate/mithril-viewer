@@ -125,22 +125,21 @@ impl Canvas<'_> {
     ) {
         use std::f32::consts::TAU;
         let o = r + t + 1.0;
-        let sweep = sweep.max(0.001);
+        let sweep = sweep.clamp(0.001, TAU);
+        let (sy0, sx0) = start.sin_cos();
+        let (sy1, sx1) = (start + sweep).sin_cos();
+        let (ax, ay) = (r * sx0, r * sy0);
+        let (bx, by) = (r * sx1, r * sy1);
         self.shape(cx - o, cy - o, cx + o, cy + o, c, |x, y| {
             let dx = x - cx;
             let dy = y - cy;
-            let d = (dx * dx + dy * dy).sqrt();
-            let ring = (t / 2.0 + 0.5 - (d - r).abs()).clamp(0.0, 1.0);
-            if ring <= 0.0 {
-                return 0.0;
-            }
             let ang = (dy.atan2(dx) - start).rem_euclid(TAU);
-            let frac = ang / sweep;
-            if frac >= 1.0 {
-                return 0.0;
-            }
-            let tail = (1.0 - frac).powf(1.6);
-            ring * tail * a
+            let sd = if ang <= sweep {
+                (dx.hypot(dy) - r).abs()
+            } else {
+                (dx - ax).hypot(dy - ay).min((dx - bx).hypot(dy - by))
+            };
+            (t / 2.0 + 0.5 - sd).clamp(0.0, 1.0) * a
         });
     }
 

@@ -2371,8 +2371,8 @@ impl App {
         let mut loading_buf = None;
         if self.pending_load.is_some() {
             let s = lay.scale;
-            let d = (44.0 * s).round().max(22.0);
-            let pad = (SHADOW_PAD * s).round();
+            let d = (38.0 * s).round().max(22.0);
+            let pad = 1.0;
             let (bw, bh) = ((d + 2.0 * pad) as u32, (d + 2.0 * pad) as u32);
             let mut lb = vec![0u32; (bw * bh) as usize];
             {
@@ -2384,13 +2384,23 @@ impl App {
                     oy: 0,
                     clip: None,
                 };
-                surface(&mut cv, pad, pad, d, d, d / 2.0, s);
                 let t = theme::current();
-                let (cx, cy) = (pad + d / 2.0, pad + d / 2.0);
-                let r = d * 0.28;
-                let th = (3.2 * s).max(1.5);
-                cv.ring_alpha(cx, cy, r, th, t.dim, 0.22);
-                cv.arc(cx, cy, r, th, self.spinner_phase, 4.7, t.accent, 1.0);
+                let rr = d / 2.0;
+                cv.round_rect_grad(pad, pad, d, d, rr, t.edge_top, t.edge_bot);
+                cv.round_rect_grad(
+                    pad + 1.0,
+                    pad + 1.0,
+                    d - 2.0,
+                    d - 2.0,
+                    rr - 1.0,
+                    t.surf_top,
+                    t.surf_bot,
+                );
+                let (cx, cy) = (pad + rr, pad + rr);
+                let r = d * 0.27;
+                let th = (2.2 * s).max(1.5);
+                cv.ring_alpha(cx, cy, r, th, t.dim, 0.18);
+                cv.arc(cx, cy, r, th, self.spinner_phase, 1.9, t.accent, 1.0);
             }
             loading_buf = Some((lb, bw, bh));
         }
