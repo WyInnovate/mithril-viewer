@@ -12,6 +12,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("de", include_str!("../lang/de.txt")),
     ("fr", include_str!("../lang/fr.txt")),
     ("es", include_str!("../lang/es.txt")),
+    ("zh", include_str!("../lang/zh.txt")),
 ];
 
 type Table = HashMap<&'static str, &'static str>;
@@ -27,7 +28,7 @@ fn table(code: &str) -> Option<Table> {
 }
 
 fn detect() -> Option<String> {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+    for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(v) = std::env::var(var) {
             let code = v
                 .split(['_', '.', '@', ':'])
@@ -85,7 +86,7 @@ mod tests {
 
     #[test]
     fn test_all_languages_loaded() {
-        assert_eq!(available().len(), 6);
+        assert_eq!(available().len(), 7);
         for (code, _) in available() {
             let t = table(code).expect("failed to load table");
             assert!(t.contains_key("lang.name"));
