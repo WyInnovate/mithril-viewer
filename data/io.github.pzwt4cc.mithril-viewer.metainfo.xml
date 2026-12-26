@@ -6,34 +6,49 @@
   <name>Mithril Viewer</name>
   <summary>Fast, minimal image viewer</summary>
   <summary xml:lang="ru">Быстрый минималистичный просмотрщик изображений</summary>
+  <summary xml:lang="zh-CN">快速、极简的图片查看器</summary>
   <developer id="io.github.pzwt4cc">
     <name>pzwt4cc</name>
   </developer>
   <description>
     <p>Mithril Viewer is a fast, lightweight image viewer built for both tiling window managers (Hyprland, Sway, i3) and full desktop environments (GNOME, KDE Plasma, XFCE) on Wayland and X11. It opens PNG, APNG, JPEG, GIF, WebP, BMP, SVG, AVIF, ICO, TIFF, and QOI files, including animated images.</p>
     <p xml:lang="ru">Mithril Viewer — быстрый и лёгкий просмотрщик изображений для Wayland и X11, одинаково удобный как в тайловых WM (Hyprland, Sway, i3), так и в полноценных DE (GNOME, KDE Plasma, XFCE). Открывает PNG, APNG, JPEG, GIF, WebP, BMP, SVG, AVIF, ICO, TIFF и QOI, включая анимацию.</p>
+    <p xml:lang="zh-CN">Mithril Viewer 是一款快速、轻量的图片查看器，适用于 Wayland 和 X11，无论平铺窗口管理器（Hyprland、Sway、i3）还是完整桌面环境（GNOME、KDE Plasma、XFCE）都能良好使用。支持打开 PNG、APNG、JPEG、GIF、WebP、BMP、SVG、AVIF、ICO、TIFF 和 QOI 文件，包括动态图像。</p>
     <ul>
       <li>Smooth cursor-centered zoom, panning, fit-to-window, and fullscreen viewing</li>
+      <li xml:lang="ru">Плавное масштабирование с центром в курсоре, панорамирование, вписывание в окно и полноэкранный просмотр</li>
+      <li xml:lang="zh-CN">以光标为中心的平滑缩放、平移、适应窗口与全屏查看</li>
       <li>Fast folder navigation with background neighbor image prefetching</li>
+      <li xml:lang="ru">Быстрая навигация по папкам с фоновой предзагрузкой соседних изображений</li>
+      <li xml:lang="zh-CN">快速浏览文件夹，后台预加载相邻图片</li>
       <li>Quick non-destructive edits: rotation, horizontal/vertical flip, and visual crop</li>
+      <li xml:lang="ru">Быстрые неразрушающие правки: поворот, отражение по горизонтали/вертикали и визуальная обрезка</li>
+      <li xml:lang="zh-CN">非破坏式快速编辑：旋转、水平/垂直翻转、可视化裁剪</li>
       <li>Dark, neutral, and light themes with adjustable window opacity</li>
+      <li xml:lang="ru">Тёмная, нейтральная и светлая темы с регулируемой прозрачностью окна</li>
+      <li xml:lang="zh-CN">深色、中性、浅色主题，可调节窗口不透明度</li>
       <li>Clipboard copy, CUPS printing, trash/delete confirmation, drag-and-drop, and set as desktop wallpaper</li>
+      <li xml:lang="ru">Копирование в буфер обмена, печать через CUPS, удаление в корзину или навсегда с подтверждением, drag-and-drop и установка обоев</li>
+      <li xml:lang="zh-CN">复制到剪贴板、CUPS 打印、移入回收站/删除确认、拖放以及设为桌面壁纸</li>
     </ul>
   </description>
   <screenshots>
     <screenshot type="default">
       <caption>Animated GIF playback and image properties panel in the neutral theme</caption>
       <caption xml:lang="ru">Воспроизведение GIF и панель свойств в нейтральной теме</caption>
+      <caption xml:lang="zh-CN">中性主题下的动态 GIF 播放与图片属性面板</caption>
       <image type="source" width="1192" height="772">https://raw.githubusercontent.com/pzwt4cc/mithril-viewer/v0.1.0/assets/screenshots/gif-info-neutral.png</image>
     </screenshot>
     <screenshot>
       <caption>Image view in the light theme</caption>
       <caption xml:lang="ru">Просмотр изображения в светлой теме</caption>
+      <caption xml:lang="zh-CN">浅色主题下的图片查看界面</caption>
       <image type="source" width="1191" height="767">https://raw.githubusercontent.com/pzwt4cc/mithril-viewer/v0.1.0/assets/screenshots/viewer-light.png</image>
     </screenshot>
     <screenshot>
       <caption>Clean start screen in the dark theme</caption>
       <caption xml:lang="ru">Стартовый экран в тёмной теме</caption>
+      <caption xml:lang="zh-CN">深色主题下的简洁起始界面</caption>
       <image type="source" width="1191" height="767">https://raw.githubusercontent.com/pzwt4cc/mithril-viewer/v0.1.0/assets/screenshots/start-dark.png</image>
     </screenshot>
   </screenshots>

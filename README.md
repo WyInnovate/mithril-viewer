@@ -12,7 +12,7 @@ Works on Wayland and X11 — both tiling WMs (Hyprland, Sway, Niri, i3) and desk
 ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey.svg)
 ![Wayland and X11](https://img.shields.io/badge/Wayland%20%7C%20X11-supported-success.svg)
 
-English · [Русский](README.ru.md)
+English · [Русский](README.ru.md) · [简体中文](README.zh.md)
 
 </div>
 
@@ -29,7 +29,7 @@ English · [Русский](README.ru.md)
 - **Formats:** PNG, APNG, JPEG, GIF, WebP (animated), BMP, SVG, AVIF, ICO, TIFF, QOI
 - **Performance:** GPU-accelerated rendering, cursor-centered zoom, drag to pan, neighbor preloading
 - **Quick edits:** rotate, flip, visual crop — always saved as a copy, originals stay untouched
-- **Appearance:** dark, neutral, and light themes, adjustable opacity, 6 languages (EN, RU, UK, DE, FR, ES)
+- **Appearance:** dark, neutral, and light themes, adjustable opacity, 7 languages (EN, RU, UK, DE, FR, ES, ZH)
 - **System integration:** drag & drop, clipboard, printing (Portal / CUPS), trash/delete, set as wallpaper (Portal, Hyprland, Sway, swww/awww, feh, KDE Plasma, GNOME)
 
 ## Installation

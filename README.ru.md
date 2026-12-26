@@ -12,7 +12,7 @@
 ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey.svg)
 ![Wayland and X11](https://img.shields.io/badge/Wayland%20%7C%20X11-supported-success.svg)
 
-[English](README.md) · Русский
+[English](README.md) · Русский · [简体中文](README.zh.md)
 
 </div>
 
@@ -29,7 +29,7 @@
 - **Форматы:** PNG, APNG, JPEG, GIF, WebP (включая анимацию), BMP, SVG, AVIF, ICO, TIFF, QOI
 - **Скорость:** GPU-рендеринг, зум под курсором, перетаскивание, предзагрузка соседних файлов
 - **Быстрые правки:** поворот, отражение, обрезка — сохраняется копия, оригинал не затрагивается
-- **Внешний вид:** тёмная, нейтральная и светлая темы, прозрачность окна, 6 языков (RU, EN, UK, DE, FR, ES)
+- **Внешний вид:** тёмная, нейтральная и светлая темы, прозрачность окна, 7 языков (RU, EN, UK, DE, FR, ES, ZH)
 - **Интеграция:** drag & drop, буфер обмена, печать (Portal / CUPS), удаление в корзину или навсегда, установка на обои (Portal, Hyprland, Sway, swww/awww, feh, KDE Plasma, GNOME)
 
 ## Установка
