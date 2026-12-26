@@ -1,6 +1,6 @@
 # Template file for 'mithril-viewer'
 pkgname=mithril-viewer
-version=0.2.3
+version=0.2.4
 revision=1
 build_style=cargo
 hostmakedepends="pkg-config"
